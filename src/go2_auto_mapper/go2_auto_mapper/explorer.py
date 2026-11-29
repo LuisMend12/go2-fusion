@@ -176,6 +176,9 @@ class FrontierExplorer(Node):
             'llm_url', os.environ.get('LLM_URL', 'http://localhost:11434/v1/chat/completions'))
         self.declare_parameter(
             'llm_model', os.environ.get('LLM_MODEL', 'qwen3:30b-a3b-instruct-2507-q4_K_M'))
+        # Describe mode without pictures (an ablation): false sends no view to
+        # the VLM, so the text model ranks from the map and lidar numbers alone.
+        self.declare_parameter('describe_views', True)
         # SocialNav pipeline (socialnav_follow.py). 'off': goals go to Nav2 as
         # before. 'active': the explorer still picks the goal, SocialNav plans
         # the steps toward it, Nav2's planner and costmap and the lidar check
@@ -1050,6 +1053,10 @@ class FrontierExplorer(Node):
             api_key=os.environ.get('VLM_API_KEY'),
         )
         self.scene_ranking = None
+        self.scene_describe_views = bool(self.get_parameter('describe_views').value)
+        if not self.scene_describe_views:
+            self.get_logger().info('describe_views is off: directions are ranked '
+                                   'from map and lidar numbers only, with no pictures.')
         self.scene_scan_id = 0
         self.scene_scanning = False
         self.scene_bins_sent = set()
@@ -1554,7 +1561,8 @@ class FrontierExplorer(Node):
         self.last_view_time = now
         self.views.remember(*pose, msg, now)
         # Describe mode: each new slice of a scan goes to the VLM right away.
-        if self.scene_ranker is not None and self.scene_scanning:
+        if (self.scene_ranker is not None and self.scene_scanning
+                and self.scene_describe_views):
             index = heading_bin(pose[2], VIEW_BINS)
             if index not in self.scene_bins_sent:
                 self.scene_bins_sent.add(index)
