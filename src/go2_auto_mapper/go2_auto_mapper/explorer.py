@@ -1143,9 +1143,18 @@ class FrontierExplorer(Node):
                 )
             self.scene_ranking = result
 
-        if not ranking_usable(self.scene_ranking, robot_x, robot_y, time.monotonic(),
+        now = time.monotonic()
+        ranking = self.scene_ranking
+        if not ranking_usable(ranking, robot_x, robot_y, now,
                               SCENE_MAX_OFFSET_M, SCENE_MAX_AGE_SEC):
-            self.get_logger().info('Direction ranking not ready here; map score alone.')
+            if ranking is None or ranking.scores is None:
+                why = 'none yet'
+            elif math.hypot(ranking.x - robot_x, ranking.y - robot_y) > SCENE_MAX_OFFSET_M:
+                why = f'made {math.hypot(ranking.x - robot_x, ranking.y - robot_y):.1f} m away'
+            else:
+                why = f'{now - ranking.finished_at:.0f} s old'
+            self.get_logger().info(
+                f'Direction ranking not ready here ({why}); map score alone.')
             return pool
 
         ranked = [
@@ -3558,10 +3567,11 @@ VLM_RESULT_MAX_AGE_SEC = 30.0
 VLM_RETRY_SEC = 30.0
 
 # Describe mode (scene_ranking.py): a ranking counts only near where its scan
-# was made and while recent; each request (one picture, or the ranking) gets
-# this long; rays per direction slice when counting unknown cells that way.
-SCENE_MAX_OFFSET_M = 0.5
-SCENE_MAX_AGE_SEC = 60.0
+# was made and while recent (2 m and 120 s: a ranking made 0.5 m and 60 s away
+# was usable at only 37 % of goal choices); each request (one picture, or the
+# ranking) gets this long; rays per direction slice when counting unknown cells.
+SCENE_MAX_OFFSET_M = 2.0
+SCENE_MAX_AGE_SEC = 120.0
 SCENE_REQUEST_TIMEOUT_SEC = 20.0
 SCENE_RAYS_PER_DIRECTION = 6
 

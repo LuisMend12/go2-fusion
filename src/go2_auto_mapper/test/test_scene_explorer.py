@@ -114,6 +114,28 @@ def test_a_ready_ranking_made_here_reorders_the_goals():
     assert logged(node, 'changes the goal') == 1
 
 
+def test_a_ranking_made_nearby_is_reused():
+    # Made 1.5 m away a minute ago: still close and fresh enough to count.
+    node = explorer_stub(FakeRanker())
+    node.scene_ranking = DirectionRanking(1, 1.5, 0.0, EAST_OPEN, 'door east',
+                                          time.monotonic() - 60.0, 8)
+    ranked = FrontierExplorer.rank_by_direction(node, POOL, 0.0, 0.0)
+    assert min(ranked, key=lambda c: c[0])[1] == 1.0
+
+
+def test_not_ready_says_why():
+    node = explorer_stub(FakeRanker())
+    FrontierExplorer.rank_by_direction(node, POOL, 0.0, 0.0)
+    node.scene_ranking = DirectionRanking(1, 5.0, 5.0, EAST_OPEN, '', time.monotonic(), 8)
+    FrontierExplorer.rank_by_direction(node, POOL, 0.0, 0.0)
+    node.scene_ranking = DirectionRanking(1, 0.0, 0.0, EAST_OPEN, '',
+                                          time.monotonic() - 500.0, 8)
+    FrontierExplorer.rank_by_direction(node, POOL, 0.0, 0.0)
+    assert logged(node, 'not ready here (none yet)') == 1
+    assert logged(node, 'not ready here (made 7.1 m away)') == 1
+    assert logged(node, 'not ready here (500 s old)') == 1
+
+
 def test_a_ranking_made_elsewhere_is_ignored():
     node = explorer_stub(FakeRanker())
     node.scene_ranking = DirectionRanking(1, 5.0, 5.0, EAST_OPEN, 'far away',
