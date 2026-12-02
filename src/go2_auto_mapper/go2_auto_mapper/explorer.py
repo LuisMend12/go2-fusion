@@ -180,6 +180,10 @@ class FrontierExplorer(Node):
         # Describe mode without pictures (an ablation): false sends no view to
         # the VLM, so the text model ranks from the map and lidar numbers alone.
         self.declare_parameter('describe_views', True)
+        # Describe mode: true asks the text model not to reason out loud before
+        # answering (vLLM's enable_thinking switch, for Qwen3 models that think
+        # by default and otherwise spend the whole answer thinking).
+        self.declare_parameter('llm_no_think', False)
         # SocialNav pipeline (socialnav_follow.py). 'off': goals go to Nav2 as
         # before. 'active': the explorer still picks the goal, SocialNav plans
         # the steps toward it, Nav2's planner and costmap and the lidar check
@@ -1063,6 +1067,8 @@ class FrontierExplorer(Node):
             llm_url, self.get_parameter('llm_model').value,
             SCENE_REQUEST_TIMEOUT_SEC, encode_jpeg, bins=VIEW_BINS,
             api_key=os.environ.get('VLM_API_KEY'),
+            rank_extra=({'chat_template_kwargs': {'enable_thinking': False}}
+                        if self.get_parameter('llm_no_think').value else None),
         )
         self.scene_ranking = None
         self.scene_describe_views = bool(self.get_parameter('describe_views').value)
