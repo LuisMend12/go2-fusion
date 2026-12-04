@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: 83b4354f6355
+verified: cdabeec7f86a
 ---
 
 # Auto mapper
@@ -101,11 +101,15 @@ frontier, change a threshold or send motion.
 | `vlm_weight` | `400.0` | How much the VLM counts: from a sure "no" to a sure "yes" is worth this many unknown cells (400 = 1 square meter) |
 | `vlm_timeout` | `8.0` | Seconds to wait for the VLM before going with the map score alone |
 | `nav_log_dir` | empty | Folder for the navigation log; empty is off |
+| `random_goal_share` | `0.0` | Chance (0-1) that a goal is drawn at random from the safe goals instead of taking the best one; only for collecting training data |
+| `random_goal_seed` | `-1` | Seed for those random draws; -1 draws differently every run |
 | `vlm_candidates` | `4` | How many of the best spots to show the VLM |
 
 ### The navigation log
 
 Set `NAV_LOG_DIR` in the container's environment (or the `nav_log_dir` parameter) and the explorer keeps a diary in that folder: `goals.jsonl` has one line per goal, with where Oak was, the goal, how it ended (`reached`, `failed` or `paused`), how many new map squares it led to (`revealed_cells`), and any recovery moves or stuck moments. With the VLM on, it also saves the camera picture toward the goal. Off by default. It is there for reading a run afterwards, and as training data if the VLM is ever fine-tuned: a picture labeled by what walking that way really showed. Each goal is written when the next one is sent, and the last one when the explorer stops.
+
+Each goal line also says what the last scan showed in each of 8 directions (unknown map cells within 4 m, how far the lidar sees, and in describe mode what the camera saw), which of those directions the goal lies in, and whether the goal was drawn at random (`random_goal_share`). That is training data for a learned direction scorer: what each direction looked like, and what walking one of them really revealed. With `random_goal_share` above 0 Oak explores worse on purpose, so leave it at 0 except when collecting data in the simulator.
 
 ### SocialNav paths (watch only)
 

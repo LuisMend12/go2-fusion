@@ -2,7 +2,7 @@
 title: Simulator
 parent: lab-setup
 code: [src/go2_sim/**]
-verified: 782651e9d599
+verified: ed823f3a6608
 ---
 
 # Simulator
@@ -223,6 +223,10 @@ The trial runner puts `--floor-objects` (default 3) backpack-sized boxes, 0.45 x
 ## Adding a world
 
 Put the `.sdf` file anywhere and pass `world:=/ros2_ws/src/<path>.sdf`. Two rules: build it for Gazebo Fortress, and make walls and furniture boxes or cylinders, because the true map for scoring is built from those. A world made of meshes (for example a 3D scan) needs a true map shipped next to it as `<world>.gt.yaml` plus `.pgm`, in the same format the map saver writes. `ros2 run go2_sim ground_truth <world>` writes the true map, so you can open the picture and check it.
+
+### Generated worlds
+
+`python3 -m go2_sim.world_gen --seeds 0-19 --out <folder>` writes random room and hallway worlds, one `gen_rooms_NNN.sdf` per seed. Each is a 20 x 20 m floor with one or two straight hallways across it and 4 to 9 rooms beside them. Every room has a 0.9 to 1.4 m door to a hallway, and about a third of neighbouring rooms also share a door. The walls are plain boxes, so scoring works like in any other world, and the same seed always makes the same world. They are for training and testing on layouts other than the ITE benchmark: plain gray walls, no furniture, nothing like a real building's clutter. Run them with `--world <folder>/gen_rooms_003.sdf`.
 
 ## First trial batch (2026-10-28)
 
