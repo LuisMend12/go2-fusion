@@ -261,3 +261,19 @@ def test_worker_reports_a_failed_request_without_dying():
     result = wait_for(ranker)
     assert result is not None and result.scores is None
     assert 'connection refused' in result.reason
+
+
+def test_descriptions_of_the_current_scan_can_be_read_for_the_log():
+    server = FakeServer()
+    ranker = SceneRanker('http://vlm', 'vlm-model', 'http://llm', 'llm-model', 5.0,
+                         encode=lambda frame: b'jpeg', bins=8, post=server)
+    ranker.start_scan(6)
+    ranker.add_view(6, 3, object())
+    ranker.finish_scan(6, 0.0, 0.0, [{'heading_deg': 0.0, 'unknown_cells': 0,
+                                      'free_m': None}] * 8)
+    assert wait_for(ranker) is not None
+    described = ranker.descriptions_for(6)
+    assert described == {3: 'view 1'}
+    described[4] = 'changed by the caller'
+    assert ranker.descriptions_for(6) == {3: 'view 1'}     # a copy
+    assert ranker.descriptions_for(5) == {}                # another scan
