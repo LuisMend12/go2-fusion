@@ -3485,7 +3485,7 @@ class FrontierExplorer(Node):
         self.direction_scan_id = self.scene_scan_id if self.scene_ranker is not None else None
 
     def goal_log_extra(self, x, y):
-        """The goal line's extra fields: random or not, and the last scan's direction facts."""
+        """Return the goal line's extra fields: random or not, and the last scan's facts."""
         extra = {'random_goal': self.goal_was_random}
         self.goal_was_random = False
         if self.direction_scan is not None:

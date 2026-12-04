@@ -186,10 +186,14 @@ HEADER = """<?xml version="1.0"?>
       <static>true</static>
       <link name="link">
         <collision name="collision">
-          <geometry><plane><normal>0 0 1</normal><size>{ground:g} {ground:g}</size></plane></geometry>
+          <geometry>
+            <plane><normal>0 0 1</normal><size>{ground:g} {ground:g}</size></plane>
+          </geometry>
         </collision>
         <visual name="visual">
-          <geometry><plane><normal>0 0 1</normal><size>{ground:g} {ground:g}</size></plane></geometry>
+          <geometry>
+            <plane><normal>0 0 1</normal><size>{ground:g} {ground:g}</size></plane>
+          </geometry>
         </visual>
       </link>
     </model>
