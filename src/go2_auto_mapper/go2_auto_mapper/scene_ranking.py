@@ -253,6 +253,11 @@ class SceneRanker:
         self.set_facts(scan_id, x, y, facts)
         self.jobs.put(('finish', scan_id))
 
+    def descriptions_for(self, scan_id):
+        """Return a copy of the views described so far for scan_id; {} for another scan."""
+        with self.lock:
+            return dict(self.descriptions) if scan_id == self.scan_id else {}
+
     def take_result(self):
         """Return the finished DirectionRanking once; None while waiting or if taken."""
         with self.lock:

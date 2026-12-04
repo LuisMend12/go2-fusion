@@ -3,6 +3,7 @@
 import ctypes
 import math
 import os
+import random
 import signal
 import time
 
@@ -63,6 +64,7 @@ from go2_auto_mapper.frontier_scoring import (
 )
 from go2_auto_mapper.social_space import line_crosses, parse_people, social_zones, zone_at
 from go2_auto_mapper.nav_log import NavLog, known_cell_count
+from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -168,6 +170,12 @@ class FrontierExplorer(Node):
         # wall) sends the next steps the other way round instead of ending
         # the whole scan.
         self.declare_parameter('scan_steps', 1)
+        # Collecting training data for a direction scorer (direction_log.py):
+        # with this chance a goal is drawn at random from the safe pool instead
+        # of taking the best one, so the log also shows what skipped directions
+        # reveal. 0 is off. A seed of -1 draws differently every run.
+        self.declare_parameter('random_goal_share', 0.0)
+        self.declare_parameter('random_goal_seed', -1)
 
         # Watching Nav2's local costmap: whenever something is within
         # obstacle_stop_distance of the nose (for blocked_timeout seconds;
@@ -231,6 +239,14 @@ class FrontierExplorer(Node):
         self.scan_plan_started = None
         # Whether the last stepped scan looked all the way around.
         self.scan_full_turn = True
+        self.random_goal_share = float(self.get_parameter('random_goal_share').value)
+        seed = int(self.get_parameter('random_goal_seed').value)
+        self.goal_rng = random.Random(None if seed < 0 else seed)
+        self.goal_was_random = False
+        # The last finished scan's direction facts, for the navigation log:
+        # (time.monotonic(), x, y, facts), and the describe-mode scan it was.
+        self.direction_scan = None
+        self.direction_scan_id = None
 
         self.obstacle_stop_distance = self.get_parameter(
             'obstacle_stop_distance'
@@ -939,7 +955,10 @@ class FrontierExplorer(Node):
             if self.scene_ranker is not None:
                 pool = self.rank_by_direction(pool, robot_x, robot_y)
 
-        best = min(pool, key=lambda c: c[0])
+        best, self.goal_was_random = pick_goal(pool, self.random_goal_share, self.goal_rng)
+        if self.goal_was_random:
+            self.get_logger().info(
+                f'Random goal ({best[1]:.2f}, {best[2]:.2f}) of {len(pool)}, for training data.')
 
         # (score, x, y, frontier size, frontier cells)
         return best[:4] + (best[8],)
@@ -2239,6 +2258,7 @@ class FrontierExplorer(Node):
         if self.maneuver_name == 'Scan':
             # Rank what the turn saw, even a turn cut short.
             self.scene_scan_finished()
+            self.remember_direction_facts()
         if self.maneuver_name == 'Scan' and status != 4:
             self._stop_for(f'scan maneuver ended with status {status}')
         if self.maneuver_name == RECOVERY_TURN_NAME:
@@ -2819,6 +2839,28 @@ class FrontierExplorer(Node):
             self.goal_frontier = (keys, len(keys))
             self.log_goal_sent(robot_x, robot_y, x, y, size, score)
 
+    def remember_direction_facts(self):
+        """Keep what the map and lidar say each way after a scan, for the navigation log."""
+        if self.nav_log is None:
+            return
+        facts = self.scene_facts()
+        if facts is None:
+            return
+        self.direction_scan = (time.monotonic(),) + tuple(facts)
+        self.direction_scan_id = self.scene_scan_id if self.scene_ranker is not None else None
+
+    def goal_log_extra(self, x, y):
+        """The goal line's extra fields: random or not, and the last scan's direction facts."""
+        extra = {'random_goal': self.goal_was_random}
+        self.goal_was_random = False
+        if self.direction_scan is not None:
+            descriptions = None
+            if self.scene_ranker is not None:
+                descriptions = self.scene_ranker.descriptions_for(self.direction_scan_id)
+            extra['directions'] = direction_record(
+                self.direction_scan, (x, y), time.monotonic(), VIEW_BINS, descriptions)
+        return extra
+
     def log_goal_sent(self, robot_x, robot_y, x, y, size, score):
         """Note the new goal in the navigation log, with the camera view toward
         it if the VLM has been keeping views. A logging failure must not stop
@@ -2836,7 +2878,8 @@ class FrontierExplorer(Node):
                 if frame is not None:
                     jpeg = encode_jpeg(frame)
             self.nav_log.goal_sent(
-                (robot_x, robot_y), (x, y), known_cell_count(self.map.data), size, score, jpeg
+                (robot_x, robot_y), (x, y), known_cell_count(self.map.data), size, score, jpeg,
+                extra=self.goal_log_extra(x, y),
             )
         except Exception as e:
             self.get_logger().warn(f'Navigation log error: {e}')
