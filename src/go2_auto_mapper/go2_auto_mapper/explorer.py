@@ -89,6 +89,7 @@ from go2_auto_mapper.socialnav_follow import (
     waypoints_to_map,
 )
 from go2_auto_mapper.direction_log import direction_record, pick_goal
+from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -218,6 +219,11 @@ class FrontierExplorer(Node):
         # reveal. 0 is off. A seed of -1 draws differently every run.
         self.declare_parameter('random_goal_share', 0.0)
         self.declare_parameter('random_goal_seed', -1)
+        # A learned straight-line scorer (direction_scorer.py) in place of
+        # map_score: 'w1,w2,w3,w4,constant' for unknown cells and lidar
+        # distance in the goal's direction, goal distance, and goal-spot
+        # unknown cells. Empty is off.
+        self.declare_parameter('direction_scorer_weights', '')
 
         # Watching Nav2's local costmap: whenever something is within
         # obstacle_stop_distance of the nose (for blocked_timeout seconds;
@@ -290,6 +296,11 @@ class FrontierExplorer(Node):
         seed = int(self.get_parameter('random_goal_seed').value)
         self.goal_rng = random.Random(None if seed < 0 else seed)
         self.goal_was_random = False
+        self.scorer_weights = parse_weights(
+            str(self.get_parameter('direction_scorer_weights').value))
+        self.scorer_fallback_warned = False
+        if self.scorer_weights is not None:
+            self.get_logger().info(f'Learned direction scorer on: {self.scorer_weights}')
         # The last finished scan's direction facts, for the navigation log:
         # (time.monotonic(), x, y, facts), and the describe-mode scan it was.
         self.direction_scan = None
@@ -995,16 +1006,15 @@ class FrontierExplorer(Node):
             # the walk; ranking by distance and frontier size made the robot
             # nibble the closest edge. Ray-casting is the costly part, so
             # it's done for this tier only. Lower score is better.
+            revealed = [self.revealed_from(c[1], c[2]) for c in pool]
             pool = [
                 (
-                    -visit_utility(
-                        self.revealed_from(c[1], c[2]),
-                        c[7],
-                        self.info_gain_cells_per_meter,
-                    ),
+                    -visit_utility(r, c[7], self.info_gain_cells_per_meter),
                 ) + c[1:]
-                for c in pool
+                for r, c in zip(revealed, pool)
             ]
+            if self.scorer_weights is not None:
+                pool = self.score_with_line(pool, revealed)
             if self.vlm_client is not None:
                 pool = self.rank_with_vlm(pool, robot_x, robot_y)
                 if pool is None:
@@ -3473,6 +3483,23 @@ class FrontierExplorer(Node):
             keys = self.frontier_keys(frontier)
             self.goal_frontier = (keys, len(keys))
             self.log_goal_sent(robot_x, robot_y, x, y, size, score)
+
+    def score_with_line(self, pool, revealed):
+        """
+        Return the pool scored by the learned line, from facts read now.
+
+        Keeps map_score (and warns once) when there are no facts or a goal's
+        direction has no lidar reading.
+        """
+        scored = learned_pool(pool, revealed, self.scene_facts(), self.scorer_weights,
+                              VIEW_BINS)
+        if scored is not None:
+            return scored
+        if not self.scorer_fallback_warned:
+            self.get_logger().warn(
+                'Learned scorer has no map, pose or lidar facts for a goal; using map_score.')
+            self.scorer_fallback_warned = True
+        return pool
 
     def remember_direction_facts(self):
         """Keep what the map and lidar say each way after a scan, for the navigation log."""

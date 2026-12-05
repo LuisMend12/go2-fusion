@@ -87,3 +87,30 @@ def test_describe_mode_adds_the_scan_descriptions():
     assert facts[0]['description'] == 'a hallway'
     assert facts[1]['description'] is None
     assert math.isfinite(log.sent[0]['extra']['directions']['scan_age_sec'])
+
+
+# --- the learned scorer in goal choice ------------------------------------------
+
+POOL = [(-50.0, 3.0, 0.1, 'east'), (-40.0, -0.3, 2.0, 'north')]
+
+
+def scorer_stub(facts=(0.0, 0.0, [{'heading_deg': 22.5, 'unknown_cells': 3,
+                                   'free_m': 2.0}] * 8)):
+    node = stub(facts=facts)
+    node.scorer_weights = (0.0, 0.0, 0.0, 1.0, 0.0)   # goal-spot unknown only
+    node.scorer_fallback_warned = False
+    return node
+
+
+def test_the_line_rescores_the_pool_when_it_has_facts():
+    node = scorer_stub()
+    pool = FrontierExplorer.score_with_line(node, POOL, [100, 900])
+    assert [c[0] for c in pool] == [-100.0, -900.0]
+    assert min(pool)[3] == 'north'
+
+
+def test_without_facts_the_pool_keeps_map_score_and_says_so_once():
+    node = scorer_stub(facts=None)
+    assert FrontierExplorer.score_with_line(node, POOL, [100, 900]) == POOL
+    assert FrontierExplorer.score_with_line(node, POOL, [100, 900]) == POOL
+    assert len(node.warnings) == 1
