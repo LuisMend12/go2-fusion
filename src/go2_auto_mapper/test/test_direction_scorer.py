@@ -25,7 +25,8 @@ def test_no_weights_means_the_scorer_is_off():
 
 
 def test_weights_are_four_inputs_and_a_constant():
-    assert parse_weights('-1.66, 970.04,-28.84,4.12,-3378') == (-1.66, 970.04, -28.84, 4.12, -3378.0)
+    weights = parse_weights('-1.66, 970.04,-28.84,4.12,-3378')
+    assert weights == (-1.66, 970.04, -28.84, 4.12, -3378.0)
 
 
 @pytest.mark.parametrize('text', ['1,2,3,4', '1,2,3,4,5,6', '1,a,3,4,5'])
