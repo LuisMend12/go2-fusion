@@ -35,12 +35,14 @@ class NavLog:
             self.warn(f'Navigation log off, cannot make {folder}: {e}')
             self.folder = None
 
-    def goal_sent(self, robot, target, known_cells, frontier_size, score, jpeg=None):
+    def goal_sent(self, robot, target, known_cells, frontier_size, score, jpeg=None,
+                  extra=None):
         """
         Record a new goal sent to Nav2.
 
         It also finishes the goal before it: the map has now had its scan at that goal, so what it
-        revealed can be counted.
+        revealed can be counted. extra holds more JSON fields for the goal's line, such as the
+        direction facts (direction_log.py).
         """
         self.finish(known_cells)
         self.count += 1
@@ -55,6 +57,7 @@ class NavLog:
             'result': None,
             'events': [],
         }
+        self.goal.update(extra or {})
         if jpeg is not None:
             self.goal['image'] = self._write_image(jpeg)
 

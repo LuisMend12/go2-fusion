@@ -3,6 +3,7 @@
 import ctypes
 import math
 import os
+import random
 import signal
 import time
 
@@ -87,10 +88,22 @@ from go2_auto_mapper.socialnav_follow import (
     next_step,
     waypoints_to_map,
 )
+from go2_auto_mapper.direction_log import direction_record, pick_goal
+from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
+from go2_auto_mapper.scan_steps import ScanPlan
+from go2_auto_mapper.scene_ranking import (
+    SceneRanker,
+    direction_bonus,
+    direction_heading,
+    ranking_usable,
+    unknown_toward,
+)
 from go2_auto_mapper.vlm_ranking import (
     ViewMemory,
     VlmClient,
+    clear_distance,
     frontier_fact,
+    heading_bin,
     match_score,
     suggestion_bonus,
     usable_heading,
@@ -159,6 +172,21 @@ class FrontierExplorer(Node):
         # In active mode, unknown cells a goal is worth extra for lying the way
         # vlm_view last suggested. Needs the panel's VLM view on.
         self.declare_parameter('vlm_suggest_weight', 300.0)
+        # vlm_mode 'describe' (scene_ranking.py): the VLM describes each slice of
+        # the scan while the robot turns, then this text model ranks the
+        # directions. The explorer never waits for either: a ranking counts at a
+        # goal choice only if it is ready. LLM_URL and LLM_MODEL set the defaults.
+        self.declare_parameter(
+            'llm_url', os.environ.get('LLM_URL', 'http://localhost:11434/v1/chat/completions'))
+        self.declare_parameter(
+            'llm_model', os.environ.get('LLM_MODEL', 'qwen3:30b-a3b-instruct-2507-q4_K_M'))
+        # Describe mode without pictures (an ablation): false sends no view to
+        # the VLM, so the text model ranks from the map and lidar numbers alone.
+        self.declare_parameter('describe_views', True)
+        # Describe mode: true asks the text model not to reason out loud before
+        # answering (vLLM's enable_thinking switch, for Qwen3 models that think
+        # by default and otherwise spend the whole answer thinking).
+        self.declare_parameter('llm_no_think', False)
         # SocialNav pipeline (socialnav_follow.py). 'off': goals go to Nav2 as
         # before. 'active': the explorer still picks the goal, SocialNav plans
         # the steps toward it, Nav2's planner and costmap and the lidar check
@@ -180,6 +208,22 @@ class FrontierExplorer(Node):
         self.declare_parameter('scan_after_goal', True)
         self.declare_parameter('scan_yaw', 2.0 * math.pi)
         self.declare_parameter('scan_time_allowance', 30.0)
+        # Turn the scan in this many Spin steps (scan_steps.py). 1 is one
+        # turn, as before. With more, a step Nav2 refuses (often next to a
+        # wall) sends the next steps the other way round instead of ending
+        # the whole scan.
+        self.declare_parameter('scan_steps', 1)
+        # Collecting training data for a direction scorer (direction_log.py):
+        # with this chance a goal is drawn at random from the safe pool instead
+        # of taking the best one, so the log also shows what skipped directions
+        # reveal. 0 is off. A seed of -1 draws differently every run.
+        self.declare_parameter('random_goal_share', 0.0)
+        self.declare_parameter('random_goal_seed', -1)
+        # A learned straight-line scorer (direction_scorer.py) in place of
+        # map_score: 'w1,w2,w3,w4,constant' for unknown cells and lidar
+        # distance in the goal's direction, goal distance, and goal-spot
+        # unknown cells. Empty is off.
+        self.declare_parameter('direction_scorer_weights', '')
 
         # Watching Nav2's local costmap: whenever something is within
         # obstacle_stop_distance of the nose (for blocked_timeout seconds;
@@ -242,6 +286,25 @@ class FrontierExplorer(Node):
         self.scan_time_allowance = self.get_parameter(
             'scan_time_allowance'
         ).value
+        self.scan_steps = max(1, int(self.get_parameter('scan_steps').value))
+        # The stepped scan in progress (scan_steps > 1), with when it began.
+        self.scan_plan = None
+        self.scan_plan_started = None
+        # Whether the last stepped scan looked all the way around.
+        self.scan_full_turn = True
+        self.random_goal_share = float(self.get_parameter('random_goal_share').value)
+        seed = int(self.get_parameter('random_goal_seed').value)
+        self.goal_rng = random.Random(None if seed < 0 else seed)
+        self.goal_was_random = False
+        self.scorer_weights = parse_weights(
+            str(self.get_parameter('direction_scorer_weights').value))
+        self.scorer_fallback_warned = False
+        if self.scorer_weights is not None:
+            self.get_logger().info(f'Learned direction scorer on: {self.scorer_weights}')
+        # The last finished scan's direction facts, for the navigation log:
+        # (time.monotonic(), x, y, facts), and the describe-mode scan it was.
+        self.direction_scan = None
+        self.direction_scan_id = None
 
         self.obstacle_stop_distance = self.get_parameter(
             'obstacle_stop_distance'
@@ -943,24 +1006,28 @@ class FrontierExplorer(Node):
             # the walk; ranking by distance and frontier size made the robot
             # nibble the closest edge. Ray-casting is the costly part, so
             # it's done for this tier only. Lower score is better.
+            revealed = [self.revealed_from(c[1], c[2]) for c in pool]
             pool = [
                 (
-                    -visit_utility(
-                        self.revealed_from(c[1], c[2]),
-                        c[7],
-                        self.info_gain_cells_per_meter,
-                    ),
+                    -visit_utility(r, c[7], self.info_gain_cells_per_meter),
                 ) + c[1:]
-                for c in pool
+                for r, c in zip(revealed, pool)
             ]
+            if self.scorer_weights is not None:
+                pool = self.score_with_line(pool, revealed)
             if self.vlm_client is not None:
                 pool = self.rank_with_vlm(pool, robot_x, robot_y)
                 if pool is None:
                     return WAITING_FOR_VLM
                 if self.vlm_mode == 'active':
                     pool = self.follow_suggestion(pool, robot_x, robot_y)
+            if self.scene_ranker is not None:
+                pool = self.rank_by_direction(pool, robot_x, robot_y)
 
-        best = min(pool, key=lambda c: c[0])
+        best, self.goal_was_random = pick_goal(pool, self.random_goal_share, self.goal_rng)
+        if self.goal_was_random:
+            self.get_logger().info(
+                f'Random goal ({best[1]:.2f}, {best[2]:.2f}) of {len(pool)}, for training data.')
 
         # (score, x, y, frontier size, frontier cells)
         return best[:4] + (best[8],)
@@ -973,12 +1040,16 @@ class FrontierExplorer(Node):
         """Camera subscription and server client, unless vlm_mode is off."""
 
         self.vlm_client = None
+        self.scene_ranker = None
         self.vlm_mode = vlm_mode_name(self.get_parameter('vlm_mode').value)
         if self.vlm_mode == 'off':
             return
+        if self.vlm_mode == 'describe':
+            self.setup_scene_ranking()
+            return
         if self.vlm_mode not in ('shadow', 'active'):
             self.get_logger().warn(
-                f"Unknown vlm_mode '{self.vlm_mode}' (off, shadow or active); "
+                f"Unknown vlm_mode '{self.vlm_mode}' (off, shadow, active or describe); "
                 'not using the VLM.'
             )
             return
@@ -1012,6 +1083,149 @@ class FrontierExplorer(Node):
                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
             )
         self.get_logger().info(f'VLM ranking in {self.vlm_mode} mode, asking {url}.')
+
+    def setup_scene_ranking(self):
+        """vlm_mode 'describe': camera views described during each scan, the
+        directions ranked by a text model, used at a goal choice only if ready."""
+
+        self.vlm_weight = self.get_parameter('vlm_weight').value
+        vlm_url = self.get_parameter('vlm_url').value
+        llm_url = self.get_parameter('llm_url').value
+        self.scene_ranker = SceneRanker(
+            vlm_url, self.get_parameter('vlm_model').value,
+            llm_url, self.get_parameter('llm_model').value,
+            SCENE_REQUEST_TIMEOUT_SEC, encode_jpeg, bins=VIEW_BINS,
+            api_key=os.environ.get('VLM_API_KEY'),
+            rank_extra=({'chat_template_kwargs': {'enable_thinking': False}}
+                        if self.get_parameter('llm_no_think').value else None),
+        )
+        self.scene_ranking = None
+        self.scene_describe_views = bool(self.get_parameter('describe_views').value)
+        if not self.scene_describe_views:
+            self.get_logger().info('describe_views is off: directions are ranked '
+                                   'from map and lidar numbers only, with no pictures.')
+        self.scene_scan_id = 0
+        self.scene_scanning = False
+        self.scene_bins_sent = set()
+        # When each scan ended (scan id -> time.monotonic()), to log how long
+        # its ranking took.
+        self.scene_scan_ended = {}
+        self.views = ViewMemory(bins=VIEW_BINS)
+        self.last_view_time = 0.0
+        self.camera_sub = self.create_subscription(
+            Image, '/camera/image_raw', self.camera_callback,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        )
+        self.get_logger().info(
+            f'VLM describe mode: views described by {vlm_url}, directions ranked by '
+            f'{llm_url}; never waiting for either.'
+        )
+
+    def scene_scan_started(self):
+        if self.scene_ranker is None:
+            return
+        self.scene_scan_id += 1
+        self.scene_scanning = True
+        self.scene_bins_sent = set()
+        self.scene_ranker.start_scan(self.scene_scan_id)
+        # The ranking may go out before the turn ends (once enough slices are
+        # described), so it gets the map as it is now; the end refreshes it.
+        facts = self.scene_facts()
+        if facts is not None:
+            self.scene_ranker.set_facts(self.scene_scan_id, *facts)
+
+    def scene_scan_finished(self):
+        """Ask for a direction ranking from what the scan saw and the map says."""
+
+        if self.scene_ranker is None or not self.scene_scanning:
+            return
+        self.scene_scanning = False
+        facts = self.scene_facts()
+        if facts is None:
+            return
+        self.scene_scan_ended = {self.scene_scan_id: time.monotonic()}
+        self.scene_ranker.finish_scan(self.scene_scan_id, *facts)
+
+    def scene_facts(self):
+        """
+        Return (x, y, facts) for the directions from where the robot stands.
+
+        facts says what the map and lidar show each way; None without a pose
+        or a map.
+        """
+
+        pose = self.get_robot_pose(self.map_frame)
+        if pose is None or self.map is None:
+            return None
+        x, y, yaw = pose
+        info = self.map.info
+        gx, gy = self.world_to_grid(x, y)
+        range_cells = int(self.info_gain_range / info.resolution)
+        scan = self.latest_scan
+        facts = []
+        for index in range(VIEW_BINS):
+            heading = direction_heading(index, VIEW_BINS)
+            free_m = None
+            if scan is not None:
+                free_m = clear_distance(scan.ranges, scan.angle_min, scan.angle_increment,
+                                        heading - yaw, math.pi / VIEW_BINS)
+            facts.append({
+                'heading_deg': math.degrees(heading),
+                'unknown_cells': unknown_toward(
+                    self.map.data, info.width, info.height,
+                    int(math.floor(gx)), int(math.floor(gy)),
+                    range_cells, index, VIEW_BINS, SCENE_RAYS_PER_DIRECTION),
+                'free_m': free_m,
+            })
+        return x, y, facts
+
+    def rank_by_direction(self, pool, robot_x, robot_y):
+        """The pool with goals in well-ranked directions scoring better, if a
+        ranking made here is ready; the pool unchanged otherwise. Never waits."""
+
+        result = self.scene_ranker.take_result()
+        if result is not None:
+            ended = self.scene_scan_ended.get(result.scan_id)
+            took = float('nan') if ended is None else result.finished_at - ended
+            if result.scores is None:
+                self.get_logger().warn(f'Direction ranking failed: {result.reason}')
+            else:
+                self.get_logger().info(
+                    f'Direction ranking ready {took:.1f} s after the scan '
+                    f'({result.described} of {VIEW_BINS} views described): '
+                    f'{[round(s, 2) for s in result.scores]}: {result.reason}'
+                )
+            self.scene_ranking = result
+
+        now = time.monotonic()
+        ranking = self.scene_ranking
+        if not ranking_usable(ranking, robot_x, robot_y, now,
+                              SCENE_MAX_OFFSET_M, SCENE_MAX_AGE_SEC):
+            if ranking is None or ranking.scores is None:
+                why = 'none yet'
+            elif math.hypot(ranking.x - robot_x, ranking.y - robot_y) > SCENE_MAX_OFFSET_M:
+                why = f'made {math.hypot(ranking.x - robot_x, ranking.y - robot_y):.1f} m away'
+            else:
+                why = f'{now - ranking.finished_at:.0f} s old'
+            self.get_logger().info(
+                f'Direction ranking not ready here ({why}); map score alone.')
+            return pool
+
+        ranked = [
+            (c[0] - direction_bonus(
+                self.scene_ranking, math.atan2(c[2] - robot_y, c[1] - robot_x),
+                self.vlm_weight),) + c[1:]
+            for c in pool
+        ]
+        before = min(pool, key=lambda c: c[0])
+        after = min(ranked, key=lambda c: c[0])
+        verdict = 'keeps' if before[1:3] == after[1:3] else 'changes'
+        self.get_logger().info(
+            f'Direction ranking used: it {verdict} the goal '
+            f'(map ({before[1]:.2f}, {before[2]:.2f}), with ranking '
+            f'({after[1]:.2f}, {after[2]:.2f})).'
+        )
+        return ranked
 
     # ==========================================================
     # SOCIALNAV PIPELINE (socialnav_follow.py)
@@ -1393,6 +1607,13 @@ class FrontierExplorer(Node):
             return
         self.last_view_time = now
         self.views.remember(*pose, msg, now)
+        # Describe mode: each new slice of a scan goes to the VLM right away.
+        if (self.scene_ranker is not None and self.scene_scanning
+                and self.scene_describe_views):
+            index = heading_bin(pose[2], VIEW_BINS)
+            if index not in self.scene_bins_sent:
+                self.scene_bins_sent.add(index)
+                self.scene_ranker.add_view(self.scene_scan_id, index, msg)
 
     def rank_with_vlm(self, pool, robot_x, robot_y):
         """The pool with the VLM's opinion added to the best few scores, the
@@ -1939,6 +2160,10 @@ class FrontierExplorer(Node):
 
     def start_scan(self):
 
+        if self.scan_steps > 1:
+            self.start_scan_step()
+            return
+
         goal = Spin.Goal()
         goal.target_yaw = float(self.scan_yaw)
         goal.time_allowance = Duration(sec=int(self.scan_time_allowance))
@@ -1947,7 +2172,66 @@ class FrontierExplorer(Node):
             self.spin_client, goal, 'Scan', self.scan_time_allowance
         ):
             self.scan_pending = False
+            self.scene_scan_started()
             self.get_logger().info('Turning in place to scan the surroundings.')
+
+    def start_scan_step(self):
+        """Send the next piece of a stepped scan, starting a new scan if none
+        is under way (or the last one was left more than a minute ago)."""
+
+        now = time.monotonic()
+        fresh = self.scan_plan is None or (
+            self.scan_plan_started is not None
+            and now - self.scan_plan_started > SCAN_PLAN_MAX_AGE_SEC
+        )
+        if fresh:
+            plan = ScanPlan(self.scan_yaw, self.scan_steps)
+        else:
+            plan = self.scan_plan
+        turn = plan.next_turn()
+        allowance = self.scan_time_allowance / self.scan_steps * SCAN_STEP_ALLOWANCE_FACTOR
+        goal = Spin.Goal()
+        goal.target_yaw = float(turn)
+        goal.time_allowance = Duration(sec=max(1, int(math.ceil(allowance))))
+
+        if not self.start_maneuver(self.spin_client, goal, 'Scan', allowance):
+            plan.asked -= 1  # not sent; ask again next loop
+            return
+        self.scan_pending = False
+        self.scan_plan = plan
+        if fresh:
+            self.scan_plan_started = now
+            self.scene_scan_started()
+            self.get_logger().info(
+                f'Turning in place to scan the surroundings, in {self.scan_steps} steps.')
+        else:
+            self.get_logger().info(
+                f'Scan step {plan.asked}: turning {math.degrees(turn):.0f} deg '
+                f'({math.degrees(plan.coverage()):.0f} deg covered so far).')
+
+    def scan_step_result(self, status):
+        """Note how a scan step ended. Return None while the stepped scan goes
+        on (the next step is queued), or the status the whole scan should be
+        handled with once it is over: 4 if it covered enough, else 6."""
+
+        plan = self.scan_plan
+        plan.record(status == 4)
+        if status != 4:
+            self.get_logger().info(
+                f'Scan step refused by Nav2 (status {status}); trying the other way round.'
+                if not plan.done() else
+                f'Scan step refused by Nav2 (status {status}).')
+        if not plan.done():
+            self.scan_pending = True
+            return None
+        self.scan_plan = None
+        self.scan_plan_started = None
+        self.scan_full_turn = plan.full_turn()
+        self.get_logger().info(
+            f'Stepped scan ended: {math.degrees(plan.coverage()):.0f} of '
+            f'{math.degrees(plan.total):.0f} deg covered in {plan.asked} steps, '
+            f'{plan.refusals} refused.')
+        return 4 if plan.finished_enough() else 6
 
     def observe(self, name, msg):
         if name == 'scan':
@@ -2365,6 +2649,10 @@ class FrontierExplorer(Node):
 
         self.maneuver_generation += 1
         generation = self.maneuver_generation
+        if name != 'Scan':
+            # Another maneuver interrupts a stepped scan: the next scan starts over.
+            self.scan_plan = None
+            self.scan_plan_started = None
         self.maneuver_name = name
         self.maneuver_client = client
         self.maneuver_server_missing_since = None
@@ -2464,6 +2752,17 @@ class FrontierExplorer(Node):
             self.finish_maneuver()
             return
 
+        if self.maneuver_name == 'Scan' and self.scan_plan is not None:
+            status = self.scan_step_result(status)
+            if status is None:
+                # More steps to go: free the maneuver without the end-of-scan
+                # waits; the loop sends the next step.
+                self.finish_maneuver()
+                return
+        if self.maneuver_name == 'Scan':
+            # Rank what the turn saw, even a turn cut short.
+            self.scene_scan_finished()
+            self.remember_direction_facts()
         if self.maneuver_name == 'Scan' and status != 4:
             self._stop_for(f'scan maneuver ended with status {status}')
         if self.maneuver_name == 'Scan' and status == 4:
@@ -2588,7 +2887,8 @@ class FrontierExplorer(Node):
         # is stale (a late acceptance becomes an orphan and is cancelled).
         self.maneuver_generation += 1
 
-        if self.maneuver_name == 'Scan' and not self.recovery_fault:
+        if (self.maneuver_name == 'Scan' and not self.recovery_fault
+                and self.scan_plan is None):
             # A full turn is enough heading change for slam_toolbox to insert
             # scans, so the next goal waits for a new /map as well.
             self.refresh_after = (
@@ -2834,8 +3134,12 @@ class FrontierExplorer(Node):
         # Only a full turn with a fresh scan that looks all the way around
         # proves the room; an old or patchy scan could miss a close wall.
         age = self._scan_age()
+        # A stepped scan proves a full look around only if its steps added up
+        # to one; a single turn, if it was asked for a full turn.
+        full_turn = (self.scan_full_turn if self.scan_steps > 1
+                     else self.scan_yaw >= 0.95 * 2.0 * math.pi)
         if (
-            self.scan_yaw < 0.95 * 2.0 * math.pi
+            not full_turn
             or age is None or age > SCAN_MAX_AGE_SEC
             or not scan_covers_circle(scan.angle_min, scan.angle_increment, scan.ranges)
         ):
@@ -3180,6 +3484,45 @@ class FrontierExplorer(Node):
             self.goal_frontier = (keys, len(keys))
             self.log_goal_sent(robot_x, robot_y, x, y, size, score)
 
+    def score_with_line(self, pool, revealed):
+        """
+        Return the pool scored by the learned line, from facts read now.
+
+        Keeps map_score (and warns once) when there are no facts or a goal's
+        direction has no lidar reading.
+        """
+        scored = learned_pool(pool, revealed, self.scene_facts(), self.scorer_weights,
+                              VIEW_BINS)
+        if scored is not None:
+            return scored
+        if not self.scorer_fallback_warned:
+            self.get_logger().warn(
+                'Learned scorer has no map, pose or lidar facts for a goal; using map_score.')
+            self.scorer_fallback_warned = True
+        return pool
+
+    def remember_direction_facts(self):
+        """Keep what the map and lidar say each way after a scan, for the navigation log."""
+        if self.nav_log is None:
+            return
+        facts = self.scene_facts()
+        if facts is None:
+            return
+        self.direction_scan = (time.monotonic(),) + tuple(facts)
+        self.direction_scan_id = self.scene_scan_id if self.scene_ranker is not None else None
+
+    def goal_log_extra(self, x, y):
+        """Return the goal line's extra fields: random or not, and the last scan's facts."""
+        extra = {'random_goal': self.goal_was_random}
+        self.goal_was_random = False
+        if self.direction_scan is not None:
+            descriptions = None
+            if self.scene_ranker is not None:
+                descriptions = self.scene_ranker.descriptions_for(self.direction_scan_id)
+            extra['directions'] = direction_record(
+                self.direction_scan, (x, y), time.monotonic(), VIEW_BINS, descriptions)
+        return extra
+
     def log_goal_sent(self, robot_x, robot_y, x, y, size, score):
         """Note the new goal in the navigation log, with the camera view toward
         it if the VLM has been keeping views. A logging failure must not stop
@@ -3197,7 +3540,8 @@ class FrontierExplorer(Node):
                 if frame is not None:
                     jpeg = encode_jpeg(frame)
             self.nav_log.goal_sent(
-                (robot_x, robot_y), (x, y), known_cell_count(self.map.data), size, score, jpeg
+                (robot_x, robot_y), (x, y), known_cell_count(self.map.data), size, score, jpeg,
+                extra=self.goal_log_extra(x, y),
             )
         except Exception as e:
             self.get_logger().warn(f'Navigation log error: {e}')
@@ -3395,6 +3739,19 @@ VIEW_MAX_ANGLE_RAD = math.radians(35.0)
 VLM_MATCH_RADIUS_M = 0.5
 VLM_RESULT_MAX_AGE_SEC = 30.0
 VLM_RETRY_SEC = 30.0
+
+# Describe mode (scene_ranking.py): a ranking counts only near where its scan
+# was made and while recent (2 m and 120 s: a ranking made 0.5 m and 60 s away
+# was usable at only 37 % of goal choices); each request (one picture, or the
+# ranking) gets this long; rays per direction slice when counting unknown cells.
+SCENE_MAX_OFFSET_M = 2.0
+# Stepped scan (scan_steps > 1): each step gets its share of scan_time_allowance
+# times this; a scan left unfinished longer than this starts over.
+SCAN_STEP_ALLOWANCE_FACTOR = 1.5
+SCAN_PLAN_MAX_AGE_SEC = 60.0
+SCENE_MAX_AGE_SEC = 120.0
+SCENE_REQUEST_TIMEOUT_SEC = 20.0
+SCENE_RAYS_PER_DIRECTION = 6
 
 # Images sent to the VLM are shrunk to this width: plenty for "doorway or
 # wall", and it keeps each request small over the SSH tunnel.

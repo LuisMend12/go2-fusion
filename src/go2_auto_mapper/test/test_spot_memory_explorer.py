@@ -41,6 +41,7 @@ def explorer_stub(position=(5.0, 5.0), use_spot_memory=True, blacklisted=()):
         last_escape_time=None, open_space_clearance=0.8, goal_is_escape=False,
         goal_frontier=None, consecutive_failures=0, stuck_failure_count=3,
         latest_scan=None, scan_yaw=2.0 * math.pi, scan_age=0.1,
+        scan_steps=1, scan_full_turn=True,
         goal_active=False, goal_sent_time=None, goal_timeout_sec=60.0,
         current_goal=None, current_goal_handle=None, goal_sequence=0,
         active_goal_sequence=0, shutting_down=False,
@@ -341,3 +342,21 @@ def test_a_partial_scan_turn_is_not_remembered():
     node.scan_yaw = math.pi
     node.remember_scan_spot()
     assert node.spot_memory.spots == ()
+
+
+def test_a_stepped_scan_with_gaps_is_not_remembered():
+    node = explorer_stub()
+    node.latest_scan = scan([2.0] * 360)
+    node.scan_steps = 4
+    node.scan_full_turn = False      # its steps covered less than a full turn
+    node.remember_scan_spot()
+    assert node.spot_memory.spots == ()
+
+
+def test_a_full_stepped_scan_is_remembered():
+    node = explorer_stub()
+    node.latest_scan = scan([2.0] * 360)
+    node.scan_steps = 4
+    node.scan_full_turn = True
+    node.remember_scan_spot()
+    assert len(node.spot_memory.spots) == 1
