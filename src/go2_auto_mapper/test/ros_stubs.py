@@ -117,6 +117,7 @@ def _install():
     module('builtin_interfaces.msg', Duration=any_type, Time=any_type)
     module('nav2_msgs')
     module('nav2_msgs.action', BackUp=type('BackUp', (Action,), {}),
+           ComputePathToPose=type('ComputePathToPose', (Action,), {}),
            NavigateToPose=type('NavigateToPose', (Action,), {}),
            Spin=type('Spin', (Action,), {}))
     module('tf2_ros', Buffer=any_type, TransformListener=any_type,
