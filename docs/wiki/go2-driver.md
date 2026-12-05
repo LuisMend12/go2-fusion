@@ -2,7 +2,7 @@
 title: Go2 driver
 parent: driver
 code: [src/go2_robot_sdk/**]
-verified: 0d18d39f678c
+verified: 8bc109f14afb
 ---
 
 # Go2 driver
@@ -32,7 +32,7 @@ The code is split into layers: `domain/` (plain data and constants, like the rob
 - `CONN_TYPE` - `webrtc` (Wi-Fi, the lab default) or `cyclonedds` (Ethernet). See [Robot link](robot-link.md).
 - `ROBOT_AES_KEY` - only for firmware 1.1.15 and newer. Never commit it.
 
-**The default launch file** `robot.launch.py` is what Docker runs on start. Besides the driver it starts the robot model publisher, a lidar-to-laser-scan converter (`/scan`), the lidar processor, a text-to-speech node, the gamepad nodes, [twist_mux](twist-mux.md), RViz, Foxglove Bridge (a data viewer you open in a browser or app), SLAM and Nav2.
+**The default launch file** `robot.launch.py` is what Docker runs on start. Besides the driver it starts the robot model publisher, a lidar-to-laser-scan converter (`/scan`; it keeps points from 0.25 m below the body up, so the floor, measured on Oak 2026-11-16 at 0.30 to 0.50 m below, stays out while anything taller than about 0.11 m shows), the lidar processor, a text-to-speech node, the gamepad nodes, [twist_mux](twist-mux.md), RViz, Foxglove Bridge (a data viewer you open in a browser or app), SLAM and Nav2.
 Turn parts off with arguments such as `rviz2:=false`, `nav2:=false`, `slam:=false`, `foxglove:=false`, `joystick:=false`, `teleop:=false`. `driver:=false` leaves out the driver itself; the [Simulator](simulator.md) uses it to run the same stack with its own stand-in driver.
 Other launch files (`robot_cpp`, `navigation`, `mapping`, `webrtc_web`) are variants; note `webrtc_web.launch.py` skips twist_mux.
 
