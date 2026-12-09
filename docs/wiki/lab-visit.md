@@ -75,6 +75,7 @@ No ROS command needed. The bag is already recording.
 - [ ] Put Oak, standing, in the middle of an empty hallway. Nobody within 2 m.
 - [ ] Wait 10 s. Write down the clock time.
 - [ ] In RViz, look for any dots within 0.5 m of Oak. Take a screenshot.
+- [ ] **Floor check.** With the controller, walk Oak slowly about 5 m down the middle of the hallway and back, keeping 1 m from the walls. Write down the start and end times. Standing shows the lidar's own noise; walking shows whether the floor height drifts as Oak moves. After the visit, `lab_measure --kind floor` reads this bag (see [Scoreboard](scoreboard.md)) and says which one causes the floor "obstacles" and the lowest safe scan cutoff.
 - [ ] Turn Oak (controller) to face the long end of the hallway. Wait 10 s. Write down the time, and the distance to the far wall if you know it. This shows how far the real lidar sees (the simulator and the stack both assume 20 m; nobody has measured Oak's).
 
 ## 5. Measure the body
