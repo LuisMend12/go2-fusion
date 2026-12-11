@@ -1,4 +1,4 @@
-"""Turn a lab rosbag into stop distance, command latency or object visibility."""
+"""Turn a lab rosbag into stop distance, command latency, object visibility or floor smear."""
 
 import argparse
 from bisect import bisect_left, bisect_right
@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import math
 import os
 from statistics import median
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -45,7 +45,24 @@ KIND_TOPICS = {
     'stop': ('/cmd_vel_joy', '/odom'),
     'turn': ('/cmd_vel_joy', '/odom', '/imu'),
     'object': ('/scan', '/point_cloud2', '/odom'),
+    'floor': ('/point_cloud2', '/odom'),
 }
+
+# Floor check: a ring around Oak where an open lab floor is clear. Inside the
+# inner edge the lidar sees Oak's own legs; past the outer edge floor returns thin out.
+FLOOR_RING_M = (0.5, 2.5)
+# Heights in base_link that can be floor: below Oak's body, above a stair well.
+FLOOR_BAND_M = (-1.0, 0.0)
+# A cloud with fewer floor points than this says little about the floor height.
+FLOOR_MIN_POINTS = 50
+# Ground squares this wide that also hold points above Oak's body are walls or
+# furniture; their low points are the object's foot, not floor.
+FLOOR_CELL_M = 0.25
+# The current pointcloud_to_laserscan min_height: floor points above it become
+# phantom obstacles in /scan.
+SCAN_CUTOFF_M = BAND_EDGES_M[0]
+# Room kept between the highest floor points and a suggested min_height.
+CUTOFF_MARGIN_M = 0.03
 
 
 class Command(NamedTuple):
@@ -104,6 +121,19 @@ class ObjectWindow:
     mean_points_by_band: Optional[tuple]
 
 
+@dataclass(frozen=True)
+class FloorSummary:
+    """Floor heights in base_link across a recording."""
+
+    clouds: int
+    median_m: float          # typical floor height
+    spread_m: float          # p95 minus p5 inside one cloud, the median over clouds
+    drift_m: float           # highest minus lowest per-cloud floor height
+    above_cutoff_share: float
+    p99_m: float             # 99% of floor points are below this
+    odom_z_range_m: Optional[float]
+
+
 @dataclass
 class LabSamples:
     commands: List[Command] = field(default_factory=list)
@@ -111,6 +141,7 @@ class LabSamples:
     gyro: List[Gyro] = field(default_factory=list)
     scans: List[Scan] = field(default_factory=list)
     clouds: List[Cloud] = field(default_factory=list)
+    odom_z: List[Tuple[float, float]] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
 
 
@@ -288,6 +319,47 @@ def object_windows(scans, clouds):
     return windows
 
 
+def floor_heights(points):
+    """Heights of the points that can be floor.
+
+    In the ring around Oak, below its body, and not in a ground square that
+    also holds something taller than the body (a wall or furniture).
+    """
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    distance = np.hypot(points[:, 0], points[:, 1])
+    cell = np.floor(points[:, :2] / FLOOR_CELL_M).astype(np.int64)
+    key = cell[:, 0] * 1_000_003 + cell[:, 1]  # one number per ground square
+    blocked = np.isin(key, key[points[:, 2] > FLOOR_BAND_M[1]])
+    floor = ((distance >= FLOOR_RING_M[0]) & (distance <= FLOOR_RING_M[1])
+             & (points[:, 2] >= FLOOR_BAND_M[0]) & (points[:, 2] <= FLOOR_BAND_M[1])
+             & ~blocked)
+    return points[floor, 2]
+
+
+def floor_summary(clouds, odom_z):
+    """Split floor smear into noise inside each cloud and drift between clouds.
+
+    Returns None when no cloud has FLOOR_MIN_POINTS floor points.
+    """
+    per_cloud = [h for h in (floor_heights(c.points) for c in clouds)
+                 if h.size >= FLOOR_MIN_POINTS]
+    if not per_cloud:
+        return None
+    medians = [float(np.median(h)) for h in per_cloud]
+    spreads = [float(np.percentile(h, 95) - np.percentile(h, 5)) for h in per_cloud]
+    pooled = np.concatenate(per_cloud)
+    heights = [z for _, z in odom_z]
+    return FloorSummary(
+        clouds=len(per_cloud),
+        median_m=float(np.median(pooled)),
+        spread_m=float(np.median(spreads)),
+        drift_m=max(medians) - min(medians),
+        above_cutoff_share=float(np.mean(pooled > SCAN_CUTOFF_M)),
+        p99_m=float(np.percentile(pooled, 99)),
+        odom_z_range_m=max(heights) - min(heights) if heights else None,
+    )
+
+
 def _cell(value, digits=2):
     return '-' if value is None else f'{value:.{digits}f}'
 
@@ -390,6 +462,40 @@ def object_report(windows):
     return '\n'.join(lines)
 
 
+def floor_report(summary):
+    lines = ['# Lab measurement: floor smear', '']
+    if summary is None:
+        return '\n'.join(lines + [
+            f'No `/point_cloud2` message found with {FLOOR_MIN_POINTS} or more floor '
+            f'points {FLOOR_RING_M[0]} to {FLOOR_RING_M[1]} m from Oak.'])
+    suggested = summary.p99_m + CUTOFF_MARGIN_M
+    odom = ('-' if summary.odom_z_range_m is None
+            else f'{summary.odom_z_range_m:.3f} m')
+    rows = [
+        ('Clouds with floor points', str(summary.clouds)),
+        ('Floor height, median', f'{summary.median_m:.2f} m'),
+        ('Spread inside one cloud (p95 - p5)', f'{summary.spread_m:.3f} m'),
+        ('Drift between clouds (max - min)', f'{summary.drift_m:.3f} m'),
+        ('`/odom` height change over the recording', odom),
+        (f'Floor points above the {SCAN_CUTOFF_M} m scan cutoff',
+         f'{100 * summary.above_cutoff_share:.1f}%'),
+        ('Height 99% of floor points stay under', f'{summary.p99_m:.2f} m'),
+        (f'Lowest safe `min_height` (p99 + {CUTOFF_MARGIN_M} m)', f'{suggested:.2f} m'),
+    ]
+    lines += _table(('Measure', 'Value'), rows)
+    cause = ('drift between clouds' if summary.drift_m > summary.spread_m
+             else 'noise inside each cloud')
+    lines += ['',
+              f'Most of the floor smear here is {cause}. Drift means the floor height '
+              'moves over time, as when odometry height wanders and the cloud is '
+              'stored in odom; a per-cloud ground fit removes it. Noise inside one '
+              'cloud is the lidar itself; only a higher cutoff or filtering removes it.',
+              f'Floor points are cloud points {FLOOR_RING_M[0]} to {FLOOR_RING_M[1]} m '
+              f'from Oak and {FLOOR_BAND_M[0]} to {FLOOR_BAND_M[1]} m in `base_link`. '
+              'Record on open floor, with nothing in that ring.']
+    return '\n'.join(lines)
+
+
 def _yaw(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
@@ -439,6 +545,7 @@ def read_lab_bag(bag_path, topics):
             position = odom_pose.position
             samples.poses.append(Pose(t, position.x, position.y,
                                       _yaw(odom_pose.orientation)))
+            samples.odom_z.append((t, position.z))
         elif topic == '/imu':
             # Oak's driver publishes go2_interfaces/IMU, not sensor_msgs/Imu.
             samples.gyro.append(Gyro(t, float(message.gyroscope[2])))
@@ -464,6 +571,9 @@ def read_lab_bag(bag_path, topics):
 
 def build_report(kind, samples):
     """Return the Markdown report and whether anything was measured."""
+    if kind == 'floor':
+        summary = floor_summary(samples.clouds, samples.odom_z)
+        return floor_report(summary), summary is not None
     if kind == 'object':
         windows = object_windows(samples.scans, samples.clouds)
         return object_report(windows), bool(windows)

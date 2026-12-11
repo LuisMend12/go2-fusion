@@ -102,6 +102,33 @@ def object_rows():
     return rows
 
 
+def floor_rows():
+    """Oak stands 0.377 m up in odom on a flat floor, which the cloud sees at z = 0."""
+    from sensor_msgs.msg import PointCloud2, PointField
+
+    oak = _odometry(Pose(0.0, 2.0, 1.0, 0.0), z=0.377)
+    rows = [('/odom', t / 10, oak) for t in range(100)]
+    rng = np.random.default_rng(4)
+    for second in range(10):
+        cloud = PointCloud2()
+        cloud.header.frame_id = 'odom'
+        cloud.fields = [PointField(name=name, offset=4 * i, datatype=PointField.FLOAT32,
+                                   count=1) for i, name in enumerate('xyz')]
+        cloud.point_step = 16
+        cloud.height = 1
+        distance = rng.uniform(0.5, 2.5, 200)
+        bearing = rng.uniform(-math.pi, math.pi, 200)
+        points = np.zeros((200, 4), dtype='<f4')
+        points[:, 0] = 2.0 + distance * np.cos(bearing)
+        points[:, 1] = 1.0 + distance * np.sin(bearing)
+        points[:, 2] = rng.normal(0.0, 0.02, 200)
+        cloud.width = len(points)
+        cloud.row_step = 16 * len(points)
+        cloud.data = points.tobytes()
+        rows.append(('/point_cloud2', second + 0.5, cloud))
+    return rows
+
+
 def test_stop_recording_prints_the_stop_distance(tmp_path, capsys):
     write_bag(tmp_path / 'lab_stop', stop_rows())
 
@@ -154,3 +181,15 @@ def test_recording_with_none_of_the_topics_exits_non_zero(tmp_path, capsys):
     assert code == 1
     assert 'No repeats found' in report
     assert '/cmd_vel_joy is not in this recording' in report
+
+
+def test_floor_recording_finds_the_floor_below_oaks_body(tmp_path, capsys):
+    pytest.importorskip('sensor_msgs')
+    write_bag(tmp_path / 'lab_floor', floor_rows())
+
+    code = main([str(tmp_path / 'lab_floor'), '--kind', 'floor'])
+
+    report = capsys.readouterr().out
+    assert code == 0
+    assert '| Clouds with floor points | 10 |' in report
+    assert '| Floor height, median | -0.38 m |' in report
