@@ -10,6 +10,12 @@ four inputs, then a constant:
     the goal's distance from the robot (m),
     the unknown cells seen from the goal spot itself.
 
+A seven-weight line adds two more inputs before the constant, log(1 + goal
+distance) and log(1 + goal-spot unknown cells), so the cost of distance and
+the worth of unknown space can level off. Such a line is fit to predict new
+cells per second rather than new cells, which is what coverage in a fixed
+time rewards.
+
 A goal scores minus its prediction, so like map_score lower is better.
 Nothing here needs ROS.
 """
@@ -18,22 +24,27 @@ import math
 
 from go2_auto_mapper.vlm_ranking import heading_bin
 
-WEIGHT_COUNT = 5        # four inputs and the constant
+PLAIN_WEIGHTS = 5       # four inputs and the constant
+LOG_WEIGHTS = 7         # four inputs, their two logs, and the constant
 
 
 def parse_weights(text):
-    """Return the weights from 'w1,w2,w3,w4,constant', or None for an empty string."""
+    """Return the weights from 'w1,...,constant', or None for an empty string."""
     if not text.strip():
         return None
     weights = tuple(float(part) for part in text.split(','))
-    if len(weights) != WEIGHT_COUNT:
+    if len(weights) not in (PLAIN_WEIGHTS, LOG_WEIGHTS):
         raise ValueError(
-            f'direction_scorer_weights needs {WEIGHT_COUNT} numbers, got {len(weights)}')
+            f'direction_scorer_weights needs {PLAIN_WEIGHTS} or {LOG_WEIGHTS} numbers, '
+            f'got {len(weights)}')
     return weights
 
 
 def predicted_reveal(weights, inputs):
-    """Return the line's predicted revealed cells for the four inputs."""
+    """Return the line's prediction for the four inputs (and their logs for 7 weights)."""
+    inputs = list(inputs)
+    if len(weights) == LOG_WEIGHTS:
+        inputs += [math.log1p(inputs[2]), math.log1p(max(inputs[3], 0.0))]
     return sum(w * x for w, x in zip(weights, inputs)) + weights[-1]
 
 

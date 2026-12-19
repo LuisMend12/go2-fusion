@@ -230,7 +230,8 @@ class FrontierExplorer(Node):
         # A learned straight-line scorer (direction_scorer.py) in place of
         # map_score: 'w1,w2,w3,w4,constant' for unknown cells and lidar
         # distance in the goal's direction, goal distance, and goal-spot
-        # unknown cells. Empty is off.
+        # unknown cells. Seven numbers add log(1 + goal distance) and
+        # log(1 + goal-spot unknown) before the constant. Empty is off.
         self.declare_parameter('direction_scorer_weights', '')
 
         # Watching Nav2's local costmap: whenever something is within
