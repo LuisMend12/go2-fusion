@@ -2,7 +2,7 @@
 title: Scoreboard
 parent: maps-nav
 code: [src/go2_scoreboard/**]
-verified: a3fcf644db0b
+verified: c00c980b8749
 ---
 
 # Scoreboard
@@ -110,6 +110,7 @@ are described in [issue #141](https://github.com/maxhawksby/go2-fusion/issues/14
 ros2 run go2_scoreboard lab_measure /path/to/lab_stop --kind stop
 ros2 run go2_scoreboard lab_measure /path/to/lab_turn --kind turn
 ros2 run go2_scoreboard lab_measure /path/to/lab_object --kind object
+ros2 run go2_scoreboard lab_measure /path/to/oak_lab_bag --kind floor
 ```
 
 - `stop` finds each burst of `/cmd_vel_joy` commands. For each it reports the
@@ -122,6 +123,18 @@ ros2 run go2_scoreboard lab_measure /path/to/lab_object --kind object
 - `object` reports, per 5 second window, the nearest `/scan` return within
   0.25 m of the centre line ahead. It also counts `/point_cloud2` points in a box
   0.2 to 1.2 m ahead and 0.25 m either side, in three height bands.
+- `floor` measures how thick and how steady the floor looks in `/point_cloud2`,
+  using points 0.5 to 2.5 m from Oak and below its body. It skips any 25 cm
+  square of ground that also has points above Oak's body, which is a wall or
+  furniture. It reports the floor height, how thick the floor is inside one
+  cloud (the lidar's own noise), how far the floor height moves between clouds
+  (drift, as when odometry height wanders), the share of floor points above the
+  -0.25 m cutoff that turns cloud points into `/scan`, and the lowest safe
+  cutoff. Then it says whether noise or drift is the bigger part. A box or
+  bag lower than Oak's body inside that ring counts as floor, so record on open
+  floor. On the simulator, with its 0.065 m height noise, it reports a floor
+  at -0.38 m, 2.8% of floor points above the cutoff and a safe cutoff of
+  -0.19 m.
 
 Things to know when reading a report:
 

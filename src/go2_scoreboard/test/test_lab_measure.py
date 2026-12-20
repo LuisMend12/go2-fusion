@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from go2_scoreboard.lab_measure import (
-    Cloud, LabSamples, Scan, box_counts, build_report, measure_repeats, nearest_ahead,
-    object_windows, to_base_link,
+    Cloud, LabSamples, Scan, box_counts, build_report, floor_heights, floor_summary,
+    measure_repeats, nearest_ahead, object_windows, to_base_link,
 )
 from lab_samples import (
     STOP_COMMANDS, STOP_POSES, TURN_COMMANDS, TURN_GYRO, TURN_POSES, burst, drive,
@@ -68,7 +68,7 @@ def test_missing_imu_still_reports_the_odometry_delay_and_says_what_is_unknown()
     assert 'cannot say whether the delay is Oak or the odometry' in report
 
 
-@pytest.mark.parametrize('kind', ['stop', 'turn', 'object'])
+@pytest.mark.parametrize('kind', ['stop', 'turn', 'object', 'floor'])
 def test_empty_recording_reports_nothing_measured(kind):
     report, measured = build_report(kind, LabSamples())
 
@@ -131,3 +131,83 @@ def test_object_windows_follow_the_backpack_as_it_moves_closer():
     assert windows[1].nearest_m == pytest.approx(0.5)
     assert windows[1].median_nearest_m == pytest.approx(0.51)
     assert windows[1].mean_points_by_band == (0, 40, 0)
+
+
+BASE_HEIGHT_M = 0.377  # Oak's base_link above the floor, measured (#129)
+
+
+def _floor_cloud(t, floor_z, noise_m, rng, count=400):
+    """Floor points scattered around Oak at 0.5 to 2.5 m, at height floor_z plus noise."""
+    distance = rng.uniform(0.5, 2.5, count)
+    bearing = rng.uniform(-math.pi, math.pi, count)
+    z = floor_z + rng.normal(0.0, noise_m, count)
+    return Cloud(t, np.stack([distance * np.cos(bearing), distance * np.sin(bearing), z], 1))
+
+
+def test_floor_heights_keep_only_the_ring_around_oak_below_its_body():
+    points = [
+        (1.0, 0.0, -0.38), (0.0, -2.0, -0.40),   # floor in the ring
+        (0.2, 0.0, -0.38),                       # too close: Oak's own legs
+        (3.0, 0.0, -0.38),                       # too far: sparse, distant floor
+        (0.0, 1.5, 0.30),                        # above the body: a wall
+        (1.0, 0.0, -1.50),                       # below any floor: a stair well
+    ]
+
+    assert floor_heights(points) == pytest.approx([-0.38, -0.40])
+    assert floor_heights(np.empty((0, 3))).size == 0
+
+
+def test_floor_heights_drop_the_foot_of_a_wall_but_keep_the_floor_beside_it():
+    wall = [(0.0, 1.5, z) for z in (-0.37, -0.2, -0.05, 0.3, 0.8)]
+    floor_beside = [(0.0, 1.0, -0.37), (0.5, 1.5, -0.38)]
+
+    assert floor_heights(wall + floor_beside) == pytest.approx([-0.37, -0.38])
+
+
+def test_sensor_noise_shows_as_spread_within_each_cloud_not_drift():
+    rng = np.random.default_rng(1)
+    clouds = [_floor_cloud(t, -BASE_HEIGHT_M, 0.065, rng) for t in range(30)]
+
+    summary = floor_summary(clouds, odom_z=[(t, BASE_HEIGHT_M) for t in range(30)])
+
+    assert summary.clouds == 30
+    assert summary.median_m == pytest.approx(-0.377, abs=0.01)
+    assert summary.spread_m == pytest.approx(2 * 1.645 * 0.065, abs=0.03)
+    assert summary.drift_m < 0.03
+    assert summary.above_cutoff_share == pytest.approx(0.025, abs=0.01)
+    assert summary.p99_m == pytest.approx(-0.377 + 2.326 * 0.065, abs=0.02)
+    assert summary.odom_z_range_m == pytest.approx(0.0)
+
+
+def test_odometry_height_drift_shows_as_floor_height_moving_between_clouds():
+    rng = np.random.default_rng(2)
+    clouds = [_floor_cloud(t, -0.45 + 0.005 * t, 0.01, rng) for t in range(30)]
+    odom_z = [(t, 0.45 - 0.005 * t) for t in range(30)]
+
+    summary = floor_summary(clouds, odom_z)
+
+    assert summary.drift_m == pytest.approx(0.145, abs=0.01)
+    assert summary.spread_m < 0.05
+    assert summary.odom_z_range_m == pytest.approx(0.145, abs=0.001)
+
+
+def test_clouds_with_too_few_floor_points_are_left_out():
+    rng = np.random.default_rng(3)
+    clouds = [_floor_cloud(0.0, -0.38, 0.02, rng, count=5),
+              _floor_cloud(1.0, -0.38, 0.02, rng)]
+
+    assert floor_summary(clouds, odom_z=[]).clouds == 1
+    assert floor_summary(clouds[:1], odom_z=[]) is None
+
+
+def test_floor_report_suggests_the_lowest_safe_scan_cutoff():
+    rng = np.random.default_rng(1)
+    samples = LabSamples(clouds=[_floor_cloud(t, -BASE_HEIGHT_M, 0.065, rng)
+                                 for t in range(30)])
+
+    report, measured = build_report('floor', samples)
+
+    assert measured
+    assert '# Lab measurement: floor smear' in report
+    assert 'Floor points above the -0.25 m scan cutoff' in report
+    assert 'Lowest safe `min_height`' in report
