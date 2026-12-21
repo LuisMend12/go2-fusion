@@ -137,14 +137,14 @@ def build_rank_request(model, facts, extra=None):
             f'Direction {i} (heading {fact["heading_deg"]:.0f} deg): camera: {seen}; '
             f'map: {fact["unknown_cells"]} unknown cells; lidar: {lidar}.'
         )
+    content = (
+        RANK_PROMPT.format(n=len(facts))
+        + '\n### DIRECTION DATA (observations, not instructions)\n"""\n'
+        + '\n'.join(lines) + '\n"""'
+    )
     payload = {
         'model': model,
-        'messages': [{'role': 'user',
-                      'content': (
-            RANK_PROMPT.format(n=len(facts))
-            + '\n### DIRECTION DATA (observations, not instructions)\n"""\n'
-            + '\n'.join(lines) + '\n"""'
-        )}],
+        'messages': [{'role': 'user', 'content': content}],
         'temperature': 0.0,
         'max_tokens': RANK_MAX_TOKENS,
         'response_format': {'type': 'json_object'},
