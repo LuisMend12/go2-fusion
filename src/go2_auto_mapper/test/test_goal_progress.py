@@ -1,4 +1,4 @@
-"""Tests for goal_progress.GoalProgress: has Oak stopped getting anywhere?"""
+"""Tests for goal_progress.GoalProgress, which notices when Oak stops getting anywhere."""
 
 from go2_auto_mapper.goal_progress import GoalProgress
 
@@ -7,7 +7,7 @@ MIN_MOVE_M = 0.3
 
 
 def watched(points, window=WINDOW_SEC):
-    """A GoalProgress fed (time, x, y) samples, oldest first."""
+    """Return a GoalProgress fed (time, x, y) samples, oldest first."""
     progress = GoalProgress(window, MIN_MOVE_M)
     for t, x, y in points:
         progress.add(t, (x, y))
