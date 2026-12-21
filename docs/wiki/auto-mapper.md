@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: 61d882c477ad
+verified: b9417e5d97bb
 ---
 
 # Auto mapper
@@ -101,7 +101,7 @@ frontier, change a threshold or send motion.
 | `llm_no_think` | `false` | Describe mode: `true` tells a Qwen3 text model served by vLLM not to reason out loud first (otherwise it uses up the answer thinking and sends no scores) |
 | `vlm_url` | Ollama on port 11434 | OpenAI-style chat address. Windows Compose uses `host.docker.internal`. Set `VLM_URL` to use another server. |
 | `vlm_model` | `qwen3-vl:8b-instruct` | Model name the server knows it by (this is Ollama's name; `VLM_MODEL` in the environment overrides it) |
-| `direction_scorer_weights` | empty (off) | A learned straight-line goal score in place of the map score: five numbers `w1,w2,w3,w4,constant` for unknown cells and lidar distance in the goal's direction, goal distance, and unknown cells seen from the goal spot. Falls back to the map score when a fact is missing. For simulator tests |
+| `direction_scorer_weights` | empty (off) | A learned straight-line goal score in place of the map score: five numbers `w1,w2,w3,w4,constant` for unknown cells and lidar distance in the goal's direction, goal distance, and unknown cells seen from the goal spot. Seven numbers add two more weights, for the log of the goal distance and of the goal-spot unknown cells, before the constant; so the cost of distance can bend instead of growing in a straight line. Falls back to the map score when a fact is missing. For simulator tests: a seven-weight line fit to cells revealed per second ranked ITE goals better than the map score on paper, but mapped only +0.8 points more over 187 paired ITE spots (95 % range -0.9 to +2.4) |
 | `vlm_weight` | `400.0` | How much the VLM counts: from a sure "no" to a sure "yes" is worth this many unknown cells (400 = 1 square meter) |
 | `vlm_timeout` | `8.0` | Seconds to wait for the VLM before going with the map score alone |
 | `nav_log_dir` | empty | Folder for the navigation log; empty is off |

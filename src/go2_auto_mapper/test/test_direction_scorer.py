@@ -29,7 +29,12 @@ def test_weights_are_four_inputs_and_a_constant():
     assert weights == (-1.66, 970.04, -28.84, 4.12, -3378.0)
 
 
-@pytest.mark.parametrize('text', ['1,2,3,4', '1,2,3,4,5,6', '1,a,3,4,5'])
+def test_weights_can_add_the_two_log_inputs():
+    weights = parse_weights('0.26,25.8,-89.6,0.199,458.7,-29.0,-300')
+    assert weights == (0.26, 25.8, -89.6, 0.199, 458.7, -29.0, -300.0)
+
+
+@pytest.mark.parametrize('text', ['1,2,3,4', '1,2,3,4,5,6', '1,2,3,4,5,6,7,8', '1,a,3,4,5'])
 def test_wrong_weights_are_refused(text):
     with pytest.raises(ValueError):
         parse_weights(text)
@@ -40,6 +45,17 @@ def test_wrong_weights_are_refused(text):
 def test_prediction_is_the_weighted_sum_plus_the_constant():
     weights = (2.0, 100.0, -10.0, 0.5, 7.0)
     assert predicted_reveal(weights, [10, 3.0, 2.0, 400]) == 20 + 300 - 20 + 200 + 7
+
+
+def test_seven_weights_add_log_of_distance_and_of_goal_spot_unknown():
+    weights = (0.0, 0.0, 0.0, 0.0, 2.0, 3.0, 1.0)
+    expected = 2.0 * math.log1p(2.0) + 3.0 * math.log1p(400) + 1.0
+    assert math.isclose(predicted_reveal(weights, [10, 3.0, 2.0, 400]), expected)
+
+
+def test_negative_goal_spot_unknown_counts_as_zero_in_its_log():
+    weights = (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+    assert predicted_reveal(weights, [0, 1.0, 1.0, -5]) == 0.0
 
 
 # --- ranking a pool ---------------------------------------------------------
@@ -57,6 +73,15 @@ def test_distance_and_goal_spot_unknown_come_from_the_goal():
     weights = (0.0, 0.0, -100.0, 1.0, 0.0)
     pool = learned_pool([EAST], [500], (0.0, 0.0, facts8()), weights, 8)
     assert math.isclose(pool[0][0], -(500 - 100 * math.hypot(3.0, 0.1)))
+
+
+def test_a_seven_weight_line_ranks_a_pool():
+    # Only log(1 + distance) counts, charged: the nearer goal (NORTH, 2 m)
+    # scores lower than EAST (3 m), and lower is better.
+    weights = (0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0)
+    pool = learned_pool([EAST, NORTH], [0, 0], (0.0, 0.0, facts8()), weights, 8)
+    assert math.isclose(pool[0][0], math.log1p(math.hypot(3.0, 0.1)))
+    assert pool[1][0] < pool[0][0]
 
 
 def test_lidar_distance_counts_from_the_goals_direction():
