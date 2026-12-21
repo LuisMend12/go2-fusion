@@ -180,7 +180,10 @@ def parse_direction_scores(text, count):
     try:
         data = json.loads(match.group(0))
         raw = list(data['scores'])
-        whole = all(isinstance(s, int) and not isinstance(s, bool) for s in raw)
+        # The structured prompt asks for 0.0-1.0, so a list of only 0s and 1s
+        # is read on that scale; only whole numbers above 1 mean 0..TOP_SCORE.
+        whole = (all(isinstance(s, int) and not isinstance(s, bool) for s in raw)
+                 and any(s > 1 for s in raw))
         scale = float(TOP_SCORE) if whole else 1.0
         scores = [min(1.0, max(0.0, float(s) / scale)) for s in raw]
     except (ValueError, KeyError, TypeError):
