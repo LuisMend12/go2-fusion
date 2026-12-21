@@ -98,6 +98,7 @@ from go2_auto_mapper.scene_ranking import (
     SceneRanker,
     direction_bonus,
     direction_heading,
+    rank_wait_left,
     ranking_usable,
     unknown_toward,
 )
@@ -190,6 +191,10 @@ class FrontierExplorer(Node):
         # answering (vLLM's enable_thinking switch, for Qwen3 models that think
         # by default and otherwise spend the whole answer thinking).
         self.declare_parameter('llm_no_think', False)
+        # Describe mode: right after a scan, a goal choice may wait up to this
+        # many seconds (from the scan's end) for that scan's ranking. The robot
+        # stands still then. 0 never waits.
+        self.declare_parameter('rank_wait_s', 0.0)
         # SocialNav pipeline (socialnav_follow.py). 'off': goals go to Nav2 as
         # before. 'active': the explorer still picks the goal, SocialNav plans
         # the steps toward it, Nav2's planner and costmap and the lidar check
@@ -1103,6 +1108,7 @@ class FrontierExplorer(Node):
                         if self.get_parameter('llm_no_think').value else None),
         )
         self.scene_ranking = None
+        self.scene_rank_wait = max(0.0, float(self.get_parameter('rank_wait_s').value))
         self.scene_describe_views = bool(self.get_parameter('describe_views').value)
         if not self.scene_describe_views:
             self.get_logger().info('describe_views is off: directions are ranked '
@@ -1121,7 +1127,10 @@ class FrontierExplorer(Node):
         )
         self.get_logger().info(
             f'VLM describe mode: views described by {vlm_url}, directions ranked by '
-            f'{llm_url}; never waiting for either.'
+            f'{llm_url}; '
+            + (f'a goal choice waits up to {self.scene_rank_wait:.1f} s after a scan '
+               'for its ranking.' if self.scene_rank_wait > 0.0
+               else 'never waiting for either.')
         )
 
     def scene_scan_started(self):
@@ -1182,11 +1191,35 @@ class FrontierExplorer(Node):
             })
         return x, y, facts
 
-    def rank_by_direction(self, pool, robot_x, robot_y):
-        """The pool with goals in well-ranked directions scoring better, if a
-        ranking made here is ready; the pool unchanged otherwise. Never waits."""
+    def wait_for_scene_ranking(self):
+        """
+        Return the ranking of the scan that just ended, waiting briefly for it.
 
+        Waits only what is left of rank_wait_s since that scan ended. None if
+        it does not land in time, or when waiting is off.
+        """
+        left = rank_wait_left(self.scene_rank_wait, self.scene_scan_id,
+                              self.scene_scan_ended.get(self.scene_scan_id),
+                              self.scene_ranking, time.monotonic())
+        if left <= 0.0:
+            return None
+        start = time.monotonic()
+        result = self.scene_ranker.wait_result(left)
+        self.get_logger().info(
+            f'Waited {time.monotonic() - start:.1f} s for the direction ranking: '
+            f'{"it arrived" if result is not None else "not ready, map score alone"}.')
+        return result
+
+    def rank_by_direction(self, pool, robot_x, robot_y):
+        """
+        Return the pool with goals in well-ranked directions scoring better.
+
+        Only if a ranking made here is ready; the pool unchanged otherwise.
+        Waits only right after a scan, at most rank_wait_s from its end.
+        """
         result = self.scene_ranker.take_result()
+        if result is None:
+            result = self.wait_for_scene_ranking()
         if result is not None:
             ended = self.scene_scan_ended.get(result.scan_id)
             took = float('nan') if ended is None else result.finished_at - ended
