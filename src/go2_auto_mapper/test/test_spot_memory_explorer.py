@@ -8,6 +8,7 @@ from types import MethodType, SimpleNamespace
 import pytest
 
 from go2_auto_mapper.explorer import FrontierExplorer
+from go2_auto_mapper.goal_progress import GoalProgress
 from go2_auto_mapper.spot_memory import Spot, SpotMemory
 
 # A 10 m x 10 m map of free space at 0.1 m per cell, origin at (0, 0).
@@ -20,7 +21,7 @@ REAL_METHODS = (
     'record_goal_failure',
     'record_escape_interrupted', 'navigation_result_callback',
     '_is_current_navigation_goal', 'remember_scan_spot', 'cancel_for_obstacle',
-    'handle_stalled_goal', '_exploration_loop_impl',
+    'handle_stalled_goal', '_goal_progress_stalled', '_exploration_loop_impl',
 )
 
 
@@ -43,6 +44,7 @@ def explorer_stub(position=(5.0, 5.0), use_spot_memory=True, blacklisted=()):
         latest_scan=None, scan_yaw=2.0 * math.pi, scan_age=0.1,
         scan_steps=1, scan_full_turn=True,
         goal_active=False, goal_sent_time=None, goal_timeout_sec=60.0,
+        goal_progress=GoalProgress(0.0),
         current_goal=None, current_goal_handle=None, goal_sequence=0,
         active_goal_sequence=0, shutting_down=False,
         goal_cancelled_for_scan=False, goal_cancelled_for_obstacle=False,
@@ -282,6 +284,55 @@ def test_a_requested_scan_cancel_nav2_never_answers_is_a_pause(obstacle_too):
     assert node.spot_memory.spots == (Spot(7.0, 7.0, 1.0, 2.0),)
     assert node.blacklist == [] and not node.escape_pending
     assert not node.goal_cancelled_for_scan and not node.goal_cancelled_for_obstacle
+
+
+# ---- giving up on a goal Oak stopped making progress on (goal_progress_timeout) ----
+
+def ticks_until_given_up(node, monkeypatch, seconds):
+    """Run handle_stalled_goal every 2 s for `seconds`; return each tick's answer."""
+    clock = [1000.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    node.send_goal(8.0, 8.0)
+    node.goal_sent_time = clock[0]
+    answers = []
+    for t in range(0, seconds + 1, 2):
+        clock[0] = 1000.0 + t
+        answers.append(node.handle_stalled_goal())
+        if answers[-1]:
+            break
+    return answers, clock
+
+
+def test_a_goal_oak_stopped_on_is_given_up_after_the_progress_window(monkeypatch):
+    node = explorer_stub(position=(5.0, 5.0))
+    node.goal_progress = GoalProgress(10.0)
+    answers, _ = ticks_until_given_up(node, monkeypatch, 60)
+    assert answers == [False] * 5 + [True]       # judged at 10 s, not 60 s
+    assert node.cancels == [(8.0, 8.0)] and node.blacklist == [(8.0, 8.0)]
+    assert not node.goal_active
+    assert any(m.startswith('Moved only 0.00 m in the last 10s') for m in node.messages)
+
+
+def test_a_goal_oak_keeps_driving_toward_is_not_given_up_early(monkeypatch):
+    node = explorer_stub()
+    node.goal_progress = GoalProgress(10.0)
+    clock = [1000.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    # Drives at 0.1 m/s: 1 m per 10 s window, well above the 0.3 m minimum.
+    node.get_robot_position = lambda: (5.0 + 0.1 * (clock[0] - 1000.0), 5.0)
+    node.send_goal(8.0, 8.0)
+    node.goal_sent_time = clock[0]
+    for t in range(0, 60, 2):
+        clock[0] = 1000.0 + t
+        assert not node.handle_stalled_goal()
+    assert node.goal_active and node.cancels == []
+
+
+def test_progress_check_off_by_default_keeps_the_fixed_timeout(monkeypatch):
+    node = explorer_stub(position=(5.0, 5.0))
+    answers, clock = ticks_until_given_up(node, monkeypatch, 70)
+    assert answers[-1] and clock[0] - 1000.0 > 60.0
+    assert any(m.startswith('No Nav2 result after 60s') for m in node.messages)
 
 
 # ---- a trip back that times out, through the real exploration loop ----

@@ -154,6 +154,8 @@ whatever Nav2 was commanding.
 | `backup_distance` | `0.3` | How far (meters) to back up after giving up a blocked goal |
 | `open_space_clearance` | `0.8` | Room (meters) on every side that counts as open space when stuck |
 | `stuck_failure_count` | `3` | Failed goals in a row that count as stuck |
+| `goal_timeout_sec` | `60.0` | Seconds before a goal Nav2 has not finished is given up |
+| `goal_progress_timeout` | `0.0` (off) | Give a goal up sooner once Oak has moved less than 0.3 m in this many seconds |
 | `scan_on_start` | `true` | Turn a full circle before exploring |
 | `scan_after_goal` | `true` | Turn a full circle after each goal it reaches |
 | `scan_yaw` | `6.283` (2π) | How far to turn per scan, in radians |

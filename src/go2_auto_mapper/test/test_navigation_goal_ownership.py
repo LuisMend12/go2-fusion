@@ -7,6 +7,7 @@ from builtin_interfaces.msg import Time
 import pytest
 
 from go2_auto_mapper.explorer import FrontierExplorer
+from go2_auto_mapper.goal_progress import GoalProgress
 
 
 def make_node():
@@ -17,6 +18,7 @@ def make_node():
         goal_sent_time=100., goal_cancelled_for_scan=False, goal_is_escape=False,
         goal_frontier=None, scan_after_goal=False, scan_pending=False,
         orphans=[], recovery_fault=None, nav_client=object(),
+        goal_progress=GoalProgress(0.0),
         _stop_for=lambda reason: messages.append(reason),
         _hold_stop=lambda: messages.append('holding stop'),
         get_logger=lambda: NS(info=messages.append, warn=messages.append, error=messages.append),
