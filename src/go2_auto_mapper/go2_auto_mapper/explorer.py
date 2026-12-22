@@ -93,6 +93,7 @@ from go2_auto_mapper.socialnav_follow import (
 )
 from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
+from go2_auto_mapper.goal_progress import GoalProgress
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -241,6 +242,12 @@ class FrontierExplorer(Node):
         self.declare_parameter('obstacle_stop_distance', 0.3)
         self.declare_parameter('blocked_timeout', 0.0)
         self.declare_parameter('backup_distance', 0.3)
+
+        # Giving up on a goal Nav2 has not finished: after goal_timeout_sec,
+        # or (goal_progress_timeout above 0) once Oak has moved less than
+        # 0.3 m in that many seconds (goal_progress.py). 0 is off.
+        self.declare_parameter('goal_timeout_sec', 60.0)
+        self.declare_parameter('goal_progress_timeout', 0.0)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
@@ -468,7 +475,10 @@ class FrontierExplorer(Node):
         # action server drops the connection after accepting), neither
         # done-callback fires and goal_active would stay True forever,
         # silently halting exploration. This bounds how long we'll wait.
-        self.goal_timeout_sec = 60.0
+        self.goal_timeout_sec = float(self.get_parameter('goal_timeout_sec').value)
+        # Optionally give up sooner on a goal Oak has stopped making progress on.
+        self.goal_progress = GoalProgress(
+            self.get_parameter('goal_progress_timeout').value)
 
         # Nav2's behavior server turns or backs the robot up, checking the
         # local costmap for collisions. One maneuver runs at a time.
@@ -1959,6 +1969,7 @@ class FrontierExplorer(Node):
         self.goal_frontier = None
         self.current_goal = (x, y)
         self.goal_sent_time = time.monotonic()
+        self.goal_progress.reset()
         self.emit_event(
             'goal_sent', 'escape goal' if is_escape else 'exploration goal', x, y)
         if is_escape:
@@ -3378,17 +3389,25 @@ class FrontierExplorer(Node):
         If a goal was accepted but Nav2 never reported a result (e.g. the
         action server dropped the connection post-acceptance), neither
         done-callback will ever fire, so exploration would stall forever.
+        With goal_progress_timeout set, also give up on a goal Oak has
+        stopped making progress on (goal_progress.py).
         """
-        if not (
-            self.goal_active
-            and self.goal_sent_time is not None
-            and time.monotonic() - self.goal_sent_time > self.goal_timeout_sec
-        ):
+        if not (self.goal_active and self.goal_sent_time is not None):
             return False
-        self.get_logger().warn(
-            'No Nav2 result after '
-            f'{self.goal_timeout_sec:.0f}s, treating goal as stalled.'
-        )
+        now = time.monotonic()
+        moved = self._goal_progress_stalled(now)
+        if moved is None and now - self.goal_sent_time <= self.goal_timeout_sec:
+            return False
+        if moved is not None:
+            self.get_logger().warn(
+                f'Moved only {moved:.2f} m in the last '
+                f'{self.goal_progress.window_sec:.0f}s, treating goal as stalled.'
+            )
+        else:
+            self.get_logger().warn(
+                'No Nav2 result after '
+                f'{self.goal_timeout_sec:.0f}s, treating goal as stalled.'
+            )
         # Cancel it in Nav2 too: just forgetting it would leave Nav2
         # driving there while we start a turn, back-up or new goal.
         if self.current_goal_handle is not None:
@@ -3402,6 +3421,8 @@ class FrontierExplorer(Node):
         elif self.goal_cancelled_for_obstacle and self.goal_is_escape:
             # The obstacle cancel was never answered: still an interruption.
             self.record_escape_interrupted()
+        elif moved is not None:
+            self.record_goal_failure('no progress')
         else:
             self.record_goal_failure()
         self.current_goal_handle = None
@@ -3410,6 +3431,15 @@ class FrontierExplorer(Node):
         self.goal_cancelled_for_scan = False
         self.goal_cancelled_for_obstacle = False
         return True
+
+    def _goal_progress_stalled(self, now):
+        """Note where Oak is; return meters moved if it stalled, else None."""
+        if not self.goal_progress.enabled:
+            return None
+        position = self.get_robot_position()
+        if position is not None:
+            self.goal_progress.add(now, position)
+        return self.goal_progress.stalled_move(now)
 
     def _exploration_loop_impl(self):
 

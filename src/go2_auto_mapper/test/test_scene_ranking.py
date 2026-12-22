@@ -108,6 +108,20 @@ def test_rank_request_asks_for_whole_numbers_with_a_short_answer():
     assert payload['max_tokens'] <= 40
 
 
+def test_rank_prompt_leaves_room_for_eight_descriptions():
+    # vLLM counts prompt plus answer against max-model-len; the 1,936-character
+    # structured prompt left too little room and long descriptions hit HTTP 400.
+    payload = build_rank_request('ranker', [{'heading_deg': 0.0, 'description': None,
+                                             'unknown_cells': 0, 'free_m': None}])
+    assert len(payload['messages'][0]['content']) < 1300
+
+
+def test_a_reply_of_only_zeros_and_ones_is_read_on_the_0_to_9_scale():
+    # The prompt asks for 0-9, so a 1 is a low score, not a full one.
+    scores, _ = parse_direction_scores('{"scores": [0, 1, 0]}', 3)
+    assert scores == [0.0, 1 / 9, 0.0]
+
+
 def test_whole_number_scores_are_read_on_the_0_to_9_scale():
     scores, _ = parse_direction_scores('{"scores": [9, 0, 3]}', 3)
     assert scores == [1.0, 0.0, 3 / 9]

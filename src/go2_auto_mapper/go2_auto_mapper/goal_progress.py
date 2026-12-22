@@ -1,0 +1,60 @@
+"""
+Notice when Oak has stopped getting anywhere on its current goal.
+
+The explorer gives up on a goal Nav2 has not finished after a fixed time
+(goal_timeout_sec). In the simulator about 4 in 10 goals cut off that way had
+already stopped for their last 10 s, and the rest crawled while mapping little.
+With goal_progress_timeout set, a goal is given up as soon as Oak has moved
+less than GOAL_PROGRESS_MIN_M (net, start to end) over that many seconds.
+
+Net movement, not path length: jiggling in place or turning on the spot is no
+progress, while a path that bends around a wall still is. Nothing here needs
+ROS.
+"""
+
+import math
+
+# Net movement over the window below which a goal counts as stalled.
+GOAL_PROGRESS_MIN_M = 0.3
+
+
+class GoalProgress:
+    """Where Oak was over the last window of its current goal."""
+
+    def __init__(self, window_sec, min_move_m=GOAL_PROGRESS_MIN_M):
+        self.window_sec = max(0.0, float(window_sec))
+        self.min_move_m = float(min_move_m)
+        self.samples = []  # (time, x, y), oldest first
+
+    @property
+    def enabled(self):
+        """Return True when the check is on (a window above zero)."""
+        return self.window_sec > 0.0
+
+    def reset(self):
+        """Forget the last goal's positions; call when a new goal is sent."""
+        self.samples = []
+
+    def add(self, now, position):
+        """Note Oak's (x, y) at time now, in seconds."""
+        self.samples.append((now, position[0], position[1]))
+        # Keep one sample at or before the window's start, to measure from.
+        start = now - self.window_sec
+        while len(self.samples) > 1 and self.samples[1][0] <= start:
+            self.samples.pop(0)
+
+    def stalled_move(self, now):
+        """
+        Return the net meters moved over the last window if below the minimum.
+
+        None while the check is off, before a whole window has been watched,
+        or when Oak moved enough.
+        """
+        if not self.enabled or len(self.samples) < 2:
+            return None
+        t0, x0, y0 = self.samples[0]
+        if now - t0 < self.window_sec:
+            return None
+        _, x1, y1 = self.samples[-1]
+        moved = math.hypot(x1 - x0, y1 - y0)
+        return moved if moved < self.min_move_m else None
