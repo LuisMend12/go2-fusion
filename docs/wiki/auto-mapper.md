@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: 53d323b70318
+verified: 289163928243
 ---
 
 # Auto mapper
@@ -85,6 +85,7 @@ frontier, change a threshold or send motion.
 | `blocked_timeout` | `0.0` | Seconds an obstacle must stay ahead before a goal is given up (0 = at once). In the simulator, 2 s mapped +6.7 and +5.7 points more on two seeds of 100 ITE spots, and 2 s with `obstacle_stop_distance:=0.2` +8.7 and +8.4, with no collisions. Not yet tried on Oak, which cannot see things shorter than about 0.28 m |
 | `goal_timeout_sec` | `60.0` | Seconds before a goal Nav2 has not finished is given up |
 | `goal_progress_timeout` | `0.0` (off) | Give a goal up sooner once Oak has moved less than 0.3 m (start to end, so turning on the spot does not count) in this many seconds. Simulator, seed 28: 10 s alone mapped -1.5 points against `blocked_timeout:=2.0` alone; with `scan_after_goal:=false` as well, +3.3 (95 % range -0.1 to +6.8), with more runs ending stuck |
+| `check_path_first` | `false` | Before driving to a chosen goal, ask Nav2's planner (without moving) whether a path exists. A goal with no path is skipped for 2 minutes like a failed one, and another is chosen at once; after 3 such goals in a row Oak heads for open space. If the planner does not answer within 5 s the goal is sent anyway. In the simulator, picking goals Nav2 could not reach was the most common way runs got stuck (31 of 80 stuck runs). Not yet measured in a batch |
 | `backup_distance` | `0.3` | Preferred unstuck distance in meters, clamped to 0.05-0.5 m; shorter 0.15 m and 0.08 m moves are tried only when needed |
 | `open_space_clearance` | `0.8` | Room (meters) on every side that counts as open space when stuck |
 | `stuck_failure_count` | `3` | Failed goals in a row that count as stuck |
