@@ -42,10 +42,40 @@ def test_a_far_jump_starts_a_new_track_and_old_ones_expire():
 def test_velocity_from_a_walk():
     tracker = PeopleTracker()
     now = walk(tracker, (2.0, 0.0), (0.0, 0.2), 10)   # 1 m/s to the left
-    vx, vy = velocity(tracker.tracks[1].history, 3.2)
+    # Speed comes from the measured positions, not the smoothed ones.
+    vx, vy = velocity(tracker.tracks[1].measurements, 3.2)
     assert abs(vx) < 1e-9
     assert math.isclose(vy, 1.0)
     assert now == tracker.tracks[1].last[0]
+
+
+def test_reported_positions_are_smoothed_but_speed_is_not():
+    tracker = PeopleTracker()
+    tracker.update([(2.0, 0.0)], 0.0)
+    tracker.update([(2.0, 0.8)], 0.2)   # a 0.8 m jump from box-height jitter
+    assert math.isclose(tracker.tracks[1].last[2], 0.35 * 0.8)
+    assert tracker.tracks[1].measurements[-1] == (0.2, 2.0, 0.8)
+    walker = PeopleTracker()
+    walk(walker, (2.0, 0.0), (0.0, 0.2), 10)
+    assert math.isclose(walker.people(1.8)[0].vy, 1.0)
+
+
+def test_group_number_survives_a_brief_split():
+    tracker = PeopleTracker(position_smoothing=1.0)
+    tracker.update([(0.0, 0.0), (1.0, 0.0)], 0.0)
+    first = {p.group for p in tracker.people(0.0)}
+    assert first != {None}
+    tracker.update([(0.0, 0.0), (1.9, 0.0)], 0.5)   # one noisy frame splits them
+    assert list(tracker.tracks) == [1, 2]
+    assert {p.group for p in tracker.people(0.5)} == first
+    tracker.update([(0.0, 0.0), (1.0, 0.0)], 1.0)
+    assert {p.group for p in tracker.people(1.0)} == first
+    for t in (1.2, 1.4):
+        tracker.update([(0.0, 0.0), (1.9 if t < 1.3 else 2.8, 0.0)], t)
+    for t in (2.2, 3.0, 3.8):   # apart for longer than the 2 s memory
+        tracker.update([(0.0, 0.0), (2.8, 0.0)], t)
+    assert list(tracker.tracks) == [1, 2]
+    assert {p.group for p in tracker.people(3.8)} == {None}
 
 
 def test_standing_person_has_no_velocity():

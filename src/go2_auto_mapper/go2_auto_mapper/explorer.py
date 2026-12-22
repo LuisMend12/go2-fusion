@@ -109,6 +109,7 @@ from go2_auto_mapper.vlm_ranking import (
     clear_distance,
     frontier_fact,
     heading_bin,
+    match_choice,
     match_score,
     suggestion_bonus,
     usable_heading,
@@ -152,8 +153,8 @@ class FrontierExplorer(Node):
         # from the camera's view toward each (vlm_ranking.py). 'off': not
         # used. 'shadow': asked (waiting up to vlm_timeout for the answer),
         # and its pick logged next to ours, but ours is used. 'active': the
-        # same wait, then its score is added to ours, worth vlm_weight
-        # cells from a sure no to a sure yes. vlm_url is an OpenAI-compatible
+        # same wait, then its selected goal is used from the safe shortlist.
+        # vlm_url is an OpenAI-compatible
         # chat endpoint (vLLM, Ollama); VLM_API_KEY in the environment is
         # sent if the server needs one.
         # VLM_MODE, VLM_URL and VLM_MODEL set the defaults: the RViz panel's Start
@@ -1672,9 +1673,9 @@ class FrontierExplorer(Node):
         now = time.monotonic()
         result = self.vlm_client.take_result()
         if result is not None:
-            if result.scores is None:
+            if result.scores is None and result.choice is None:
                 self.get_logger().warn(
-                    f'VLM gave no ranking ({result.reason}); using the map '
+                    f'VLM gave no usable choice ({result.reason}); using the map '
                     f'score alone for {VLM_RETRY_SEC:.0f} s.'
                 )
                 self.vlm_retry_after = now + VLM_RETRY_SEC
@@ -1686,12 +1687,17 @@ class FrontierExplorer(Node):
             self.vlm_ranking is not None
             and now - self.vlm_ranking.finished_at < VLM_RESULT_MAX_AGE_SEC
         )
-        scores = [
-            match_score(self.vlm_ranking, c[1], c[2], VLM_MATCH_RADIUS_M) if fresh else None
-            for c in top
-        ]
+        selecting = fresh and self.vlm_ranking.choice is not None
+        selected = (match_choice(self.vlm_ranking, top, VLM_MATCH_RADIUS_M)
+                    if selecting else None)
+        if not selecting:
+            scores = [
+                match_score(self.vlm_ranking, c[1], c[2], VLM_MATCH_RADIUS_M)
+                if fresh else None for c in top
+            ]
 
-        if None in scores:
+        waiting_for_result = selected is None if selecting else None in scores
+        if waiting_for_result:
             if now < self.vlm_retry_after:
                 return pool
             if not self.vlm_client.busy() and not self.ask_vlm(top, robot_x, robot_y):
@@ -1714,19 +1720,36 @@ class FrontierExplorer(Node):
 
         self.vlm_wait_started = None
 
-        ranked = [
-            (c[0] - vlm_bonus(s, self.vlm_weight),) + c[1:]
-            for c, s in zip(top, scores)
-        ]
         ours = top[0]
-        theirs = min(ranked, key=lambda c: c[0])
+        if selecting:
+            theirs = selected
+            selected_score = min(c[0] for c in top) - 1.0
+            ranked = [
+                (selected_score if c is selected else c[0],) + c[1:]
+                for c in top
+            ]
+        else:
+            ranked = [
+                (c[0] - vlm_bonus(s, self.vlm_weight),) + c[1:]
+                for c, s in zip(top, scores)
+            ]
+            theirs = min(ranked, key=lambda c: c[0])
         verdict = 'agrees' if theirs[1:3] == ours[1:3] else 'differs'
-        self.get_logger().info(
-            f'VLM {verdict}: map score picks ({ours[1]:.2f}, {ours[2]:.2f}), '
-            f'with VLM ({theirs[1]:.2f}, {theirs[2]:.2f}). Scores '
-            f'{[round(s, 2) for s in scores]}: {self.vlm_ranking.reason}'
-        )
-        self.log_vlm_decision(robot_x, robot_y, top, scores, ours, theirs)
+        if selecting:
+            self.get_logger().info(
+                f'VLM {verdict}: map picks ({ours[1]:.2f}, {ours[2]:.2f}), '
+                f'model picks ({theirs[1]:.2f}, {theirs[2]:.2f}): '
+                f'{self.vlm_ranking.reason}'
+            )
+            decision_scores = None
+        else:
+            self.get_logger().info(
+                f'VLM {verdict}: map score picks ({ours[1]:.2f}, {ours[2]:.2f}), '
+                f'with VLM ({theirs[1]:.2f}, {theirs[2]:.2f}). Scores '
+                f'{[round(s, 2) for s in scores]}: {self.vlm_ranking.reason}'
+            )
+            decision_scores = scores
+        self.log_vlm_decision(robot_x, robot_y, top, decision_scores, ours, theirs)
         # Spent: the next goal is asked about from wherever the robot is then.
         self.vlm_ranking = None
         return pool if self.vlm_mode == 'shadow' else ranked
@@ -1743,11 +1766,17 @@ class FrontierExplorer(Node):
             return
         try:
             info = self.map.info
-            candidates = [
-                {'x': round(c[1], 3), 'y': round(c[2], 3), 'map_score': round(c[0], 1),
-                 'vlm_score': round(s, 3), 'distance_m': round(c[7], 2)}
-                for c, s in zip(top, scores)
-            ]
+            candidates = []
+            for i, c in enumerate(top):
+                candidate = {
+                    'x': round(c[1], 3), 'y': round(c[2], 3),
+                    'map_score': round(c[0], 1),
+                    'model_selected': c[1:3] == theirs[1:3],
+                    'distance_m': round(c[7], 2),
+                }
+                if scores is not None:
+                    candidate['vlm_score'] = round(scores[i], 3)
+                candidates.append(candidate)
             self.nav_log.decision(
                 (robot_x, robot_y), candidates,
                 next(i for i, c in enumerate(top) if c[1:3] == ours[1:3]),
