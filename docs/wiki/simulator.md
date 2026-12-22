@@ -2,7 +2,7 @@
 title: Simulator
 parent: lab-setup
 code: [src/go2_sim/**]
-verified: 4a0aa3399bbf
+verified: 1c5c8f3ab7db
 ---
 
 # Simulator
@@ -153,7 +153,7 @@ cd docker
 docker compose run --rm unitree_ros ros2 run go2_sim trials
 ```
 
-This runs the auto mapper 10 times with no windows. Each run starts a fresh simulator at a random start spot (the same spots every time for the same `--seed`), waits for Nav2, starts the auto mapper, and stops at "Exploration complete", after 15 minutes, or when Oak is stuck (moved less than 0.25 m in 3 minutes). It then prints one row per run plus totals:
+This runs the auto mapper 10 times with no windows. Each run starts a fresh simulator at a random start spot (the same spots every time for the same `--seed`), waits for the lidar, SLAM's first map and Nav2, starts the auto mapper, and stops at "Exploration complete", after 15 minutes, or when Oak is stuck (moved less than 0.25 m in 3 minutes). It then prints one row per run plus totals:
 
 - **Map complete**: how much of the flat's floor the SLAM map has seen, compared with a true map built from the world file.
 - **Time**: from the auto mapper starting to "Exploration complete".
@@ -162,6 +162,8 @@ This runs the auto mapper 10 times with no windows. Each run starts a fresh simu
 - **Finished**: yes if the auto mapper said it was done. Otherwise the note says why it stopped and where Oak ended up, so you can find the trouble spot.
 
 Results land in `src/go2_sim/results/<date-time>/` on your laptop (git ignores it): `results.csv`, `results.md` (the table), each run's final map, and logs. Options: `--runs 3`, `--timeout 600`, `--stall-timeout 300` (0 = never), `--seed 2`, `--world <name or .sdf>`, `--first-index 3 --runs 1` (only the fourth start spot of that seed), `--domain 60` (a fixed ROS domain, so several runners can work side by side). Dials for the simulator go after `--`, for example `ros2 run go2_sim trials --runs 5 -- lidar_rate:=2.0 odom_noise_xy:=0.05`. An experiment can temporarily change an auto-mapper ROS parameter without editing its code, for example `--variant blocked_grace --explorer-param blocked_timeout:=2.0`. The variant and every override are saved with the scoreboard run so comparisons do not mix configurations.
+
+A run whose simulator, SLAM or Nav2 never comes up within `--startup-timeout` (180 s) is a startup failure, not a mapping result. The runner starts it again once with the same seed (`--startup-retries 1`; 0 = never) and keeps the failed attempt's logs as `run_NN_attempt1_*.log`. Before this, a run whose SLAM never got its first scan passed the startup check, because Nav2's goal server exists before Nav2 is active; the auto mapper then sat still until the stall timeout scored it as stuck at 0 %. That was 15 of 80 stuck runs in the December ITE batches.
 
 The trial runner also starts the [Scoreboard](scoreboard.md) before each auto
 mapper. Its independent artifacts are under the run's `scoreboard/` folder,

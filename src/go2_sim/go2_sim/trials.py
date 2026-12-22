@@ -334,6 +334,48 @@ def _latest_scoreboard_summary(root):
         return json.load(stream)
 
 
+def startup_missing(cloud_seen, map_seen):
+    """Say which part of the stack never came up, first one first."""
+    if not cloud_seen:
+        return 'no lidar on /point_cloud2'
+    if not map_seen:
+        return 'no map from SLAM'
+    return 'Nav2 not ready'
+
+
+def is_startup_failure(result):
+    """Tell whether a run ended before the auto mapper got going."""
+    return 'startup' in result['end_reason']
+
+
+def run_with_retries(run, retries, keep_logs, say):
+    """
+    Run once, and again (up to `retries` more times) while it fails to start.
+
+    keep_logs(attempt) moves a failed attempt's logs aside before the next one
+    reuses the names. Returns the last result.
+    """
+    for attempt in range(1, retries + 2):
+        result = run()
+        if not is_startup_failure(result) or attempt > retries:
+            return result
+        say(f"startup failed ({result['end_reason']}); trying again, "
+            f'attempt {attempt + 1} of {retries + 1}')
+        keep_logs(attempt)
+    return result
+
+
+def keep_failed_logs(out_dir, index, attempt):
+    """Rename run_NN_*.log to run_NN_attemptK_*.log, so a retry can't overwrite them."""
+    tag = f'run_{index + 1:02d}'
+    for path in glob.glob(os.path.join(out_dir, 'logs', f'{tag}_*.log')):
+        name = os.path.basename(path)
+        if '_attempt' in name:
+            continue
+        os.rename(path, os.path.join(os.path.dirname(path),
+                                     name.replace(f'{tag}_', f'{tag}_attempt{attempt}_', 1)))
+
+
 def run_one(args, index, world_path, gt, gt_path, pose, run_seed, out_dir, launch_extra):
     import rclpy
     from rclpy.signals import SignalHandlerOptions
@@ -383,7 +425,11 @@ def run_one(args, index, world_path, gt, gt_path, pose, run_seed, out_dir, launc
     executor.add_node(node)
     started = None
     try:
-        # 1. Wait for the stack: lidar flowing and Nav2 accepting goals.
+        # 1. Wait for the stack: lidar flowing, SLAM's first map, and Nav2
+        # accepting goals. Nav2's action server exists before Nav2 is active,
+        # and Nav2 only activates once SLAM places the robot on a map; without
+        # the map check a run whose SLAM never got a scan started the mapper
+        # anyway and sat still until the stall timeout called it stuck.
         nav = ActionClient(node, NavigateToPose, '/navigate_to_pose')
         deadline = time.monotonic() + args.startup_timeout
         while time.monotonic() < deadline:
@@ -391,11 +437,11 @@ def run_one(args, index, world_path, gt, gt_path, pose, run_seed, out_dir, launc
             if launch.poll() is not None:
                 result['end_reason'] = f'sim exited during startup (code {launch.returncode})'
                 return result
-            if node.cloud_seen and nav.server_is_ready():
+            if node.cloud_seen and node.latest_map is not None and nav.server_is_ready():
                 break
         else:
-            result['end_reason'] = ('startup timeout: ' + ('Nav2 not ready' if node.cloud_seen
-                                                           else 'no lidar on /point_cloud2'))
+            result['end_reason'] = 'startup timeout: ' + startup_missing(
+                node.cloud_seen, node.latest_map is not None)
             return result
 
         # 2. Start the measurement-only scoreboard before the mapper so its
@@ -603,6 +649,9 @@ def main(argv=None):
                         'seconds (0 = never)')
     parser.add_argument('--startup-timeout', type=float, default=180.0,
                         help='seconds for the simulator and Nav2 to come up')
+    parser.add_argument('--startup-retries', type=int, default=1,
+                        help='start a run again, same seed, this many times when the '
+                        'simulator, SLAM or Nav2 fails to come up (0 = never)')
     parser.add_argument('--world', default='placeholder_rooms')
     parser.add_argument('--floor-objects', type=int, default=3,
                         help='backpack-sized boxes (0.2 m tall) placed at random on open '
@@ -678,7 +727,12 @@ def run_all(args, world_path, gt, gt_path, out_dir, header, launch_extra, result
             run_world = os.path.join(out_dir, f'run_{i + 1:02d}_{os.path.basename(world_path)}')
             with open(run_world, 'w') as f:
                 f.write(text)
-        r = run_one(args, i, run_world, gt, gt_path, pose, run_seed, out_dir, launch_extra)
+        r = run_with_retries(
+            lambda: run_one(args, i, run_world, gt, gt_path, pose, run_seed, out_dir,
+                            launch_extra),
+            args.startup_retries,
+            lambda attempt: keep_failed_logs(out_dir, i, attempt),
+            lambda text: print(f'[trials] run {i + 1}: {text}', flush=True))
         results.append(r)
         write_results(out_dir, results, header)
         print(f"[trials] run {i + 1}: {r['completeness_pct']:.1f} % in {r['time_s']:.0f} s, "
