@@ -94,6 +94,7 @@ from go2_auto_mapper.socialnav_follow import (
 from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
 from go2_auto_mapper.goal_progress import GoalProgress
+from go2_auto_mapper.path_first import PathFirst
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -235,6 +236,9 @@ class FrontierExplorer(Node):
         # unknown cells. Seven numbers add log(1 + goal distance) and
         # log(1 + goal-spot unknown) before the constant. Empty is off.
         self.declare_parameter('direction_scorer_weights', '')
+        # Ask Nav2's planner for a path before driving to a chosen goal, and
+        # skip goals it has no path to (path_first.py). Off by default.
+        self.declare_parameter('check_path_first', False)
 
         # Watching Nav2's local costmap: whenever something is within
         # obstacle_stop_distance of the nose (for blocked_timeout seconds;
@@ -449,6 +453,11 @@ class FrontierExplorer(Node):
             '/navigate_to_pose'
         )
 
+        # The planner alone, asked for a path without driving: by
+        # check_path_first before each goal, and by SocialNav before each step.
+        self.path_client = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
+        self.path_first = PathFirst(self.get_parameter('check_path_first').value)
+
         self.current_goal = None
         self.goal_active = False
         self.current_goal_handle = None
@@ -556,6 +565,11 @@ class FrontierExplorer(Node):
             WATCH_PERIOD_SEC,
             self.watch_ahead
         )
+        # The planner usually answers within a fraction of a second: act on
+        # it then, rather than at the next exploration loop.
+        if self.path_first.enabled:
+            self.path_first_timer = self.create_timer(
+                PATH_FIRST_POLL_SEC, self.path_first_poll)
 
         # /frontier_explorer/scan: a 360 degree scan on request (the RViz
         # AutoMapper panel's Scan button, or `ros2 service call`).
@@ -1296,7 +1310,6 @@ class FrontierExplorer(Node):
         self.socialnav_speed = float(self.get_parameter('socialnav_speed').value)
         self.socialnav_history = History()
         self.socialnav_client = SocialNavClient(url, encode_jpeg)
-        self.path_client = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
         self.socialnav_camera_sub = self.create_subscription(
             Image, '/camera/image_raw', self.socialnav_camera_callback,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -1546,13 +1559,15 @@ class FrontierExplorer(Node):
             return 'scan'
         return ''
 
-    def request_path_check(self, x, y):
+    def request_path_check(self, x, y, check=None):
         """
         Ask Nav2's planner, without driving, for a path to (x, y).
 
-        The answer lands in socialnav_check['result'] as True or False.
+        The answer lands in check['result'] (socialnav_check by default) as
+        True or False.
         """
-        check = self.socialnav_check
+        if check is None:
+            check = self.socialnav_check
         if not self.path_client.server_is_ready():
             check['result'] = False
             return
@@ -3570,6 +3585,10 @@ class FrontierExplorer(Node):
 
         robot_x, robot_y = robot_position
 
+        # check_path_first: a goal waiting on the planner's answer.
+        if self.act_on_path_answer(robot_x, robot_y):
+            return
+
         frontiers = self.find_frontiers()
 
         # A goal was reached: once its scan is done and SLAM has had time to
@@ -3642,7 +3661,7 @@ class FrontierExplorer(Node):
 
         self.no_goal_cycles = 0
 
-        score, x, y, size, frontier = selected
+        _score, x, y, size, _frontier = selected
 
         self.get_logger().info(
             f'Selected frontier: '
@@ -3651,6 +3670,18 @@ class FrontierExplorer(Node):
             f'size={size}'
         )
 
+        if (
+            self.path_first.enabled
+            and self.socialnav_mode != 'active'
+            and self.path_client.server_is_ready()
+        ):
+            self.request_path_check(x, y, self.path_first.ask(selected, time.monotonic()))
+            return
+        self.send_selected(selected, robot_x, robot_y)
+
+    def send_selected(self, selected, robot_x, robot_y):
+        """Send a chosen frontier goal, and log it once Nav2 has it."""
+        score, x, y, size, frontier = selected
         if self.socialnav_mode == 'active':
             sent = self.start_socialnav_goal(x, y)
         else:
@@ -3660,6 +3691,37 @@ class FrontierExplorer(Node):
             keys = self.frontier_keys(frontier)
             self.goal_frontier = (keys, len(keys))
             self.log_goal_sent(robot_x, robot_y, x, y, size, score)
+
+    def act_on_path_answer(self, robot_x, robot_y):
+        """
+        Act on the planner's answer about the goal chosen last; True if this tick is done.
+
+        A goal with a path, or one the planner didn't answer about in time,
+        is sent. One with no path is skipped like a failed goal (False: choose
+        another now), and a run of them sends Oak to open space.
+        """
+        verdict = self.path_first.verdict(time.monotonic())
+        if verdict is None:
+            return False
+        if verdict.action == 'wait':
+            return True
+        if verdict.action == 'send':
+            self.send_selected(verdict.selected, robot_x, robot_y)
+            return True
+        _score, x, y, _size, _frontier = verdict.selected
+        self.failed_goals.append((x, y, time.monotonic()))
+        self.get_logger().info(
+            f'Nav2 has no path to x={x:.2f}, y={y:.2f}; skipping that goal.')
+        if verdict.escape:
+            self.request_escape(
+                f'no path to {self.path_first.misses_to_escape} goals in a row')
+            return True
+        return False
+
+    def path_first_poll(self):
+        """Run the exploration loop as soon as the planner has answered."""
+        if self.path_first.answered():
+            self.exploration_loop()
 
     def score_with_line(self, pool, revealed):
         """
@@ -3838,6 +3900,8 @@ MAP_SETTLE_SEC = 1.5
 
 # How often watch_ahead looks at the local costmap while driving.
 WATCH_PERIOD_SEC = 0.25
+# check_path_first: how often to look for the planner's answer.
+PATH_FIRST_POLL_SEC = 0.2
 
 # After a goal is abandoned for an obstacle ahead: how long to steer goal
 # choice away from that heading, and how wide a cone around it to avoid.
