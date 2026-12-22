@@ -2,7 +2,7 @@
 title: LLM agent
 parent: brains
 code: [src/go2_llm_agent/**]
-verified: 0b77d52b63f9
+verified: 7c4a890e28cb
 ---
 
 # LLM agent
@@ -43,6 +43,8 @@ Completed; stopped.
 
 The planner returns a `Plan`: a list of `Step`s, each an action plus an optional `duration_s` and `label`. The executor then calls exactly one tool per step. The tools are `walk` (forward for a time at a speed), `turn_in_place`, `sit` and `stretch` (each followed by a wait and a recovery stand), `stand_up`, `stand_down`, `recovery_stand`, and `look_for_object` (mock mode only).
 
+The planner prompt is organized around its role, available actions and planning rules, with examples of a timed walk and a conversation-only request. It tells the model to preserve the requested order, use only the plan fields, and leave conversation-only requests as an empty plan. The executor gets a separate prompt for one step; that step is fenced as JSON data, with an example showing one matching tool call. The current `Step` schema only carries `action`, `duration_s` and `label`, so the prompt says not to silently change a requested speed or turn direction; the schema cannot represent those values yet.
+
 In live mode it publishes `/cmd_vel_agent` (walk and turn), `/webrtc_req` (Sport API: stand up 1004, stand down 1005, recovery stand 1006, sit 1009, stretch 1017) and `/tts` (text for `speech_processor`'s `tts_node` to speak). It subscribes to nothing. In mock mode it publishes nothing at all.
 
 Setup: set `OPENAI_API_KEY` and `ROBOT_ENV` in the environment, or in a gitignored `.env` file in the folder you run from; never commit the key. `ROBOT_ENV` defaults to `testing`, which uses the mock backend and never moves the robot; `ROBOT_ENV=live` drives the real robot. In live mode, start with tiny moves ("walk forward for half a second") in an open area, with the keyboard or gamepad ready; both override the agent. For speech out, start `ros2 run speech_processor tts_node` with an ElevenLabs key.
@@ -65,7 +67,7 @@ From Riley's version, as recorded in the package README and the dropped Claude p
 - `look_for_object` always errors in live mode.
 - `look_for_object` calls `find_object()`, which only the mock backend has; it is not wired to `object_detection`. A fix would subscribe to `/detected_objects_dict` and look the label up there.
 - Importing `agent.py` (which `speech_bridge` does) starts the motion backend as a side effect.
-- The plan is fixed before anything runs and never sees tool results, turn direction can get lost ("turn right" turns left), it loops forever when no tool is called, there is no stop and no speed cap, and the web handler blocks while the robot moves.
+- The plan is fixed before anything runs and never sees tool results. The `Step` schema cannot carry walk speed or turn direction, so the planner cannot fully represent requests such as backward walking or a clockwise turn. It loops forever when no tool is called, there is no stop and no speed cap, and the web handler blocks while the robot moves.
 - `ros2_motion.py` has an unused `dance()` stub.
 
 From Adib's branch README:
