@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: b9417e5d97bb
+verified: c8d6a39f7dd3
 ---
 
 # Auto mapper
@@ -82,7 +82,9 @@ frontier, change a threshold or send motion.
 | `info_gain_rays` | `48` | Rays cast per candidate for that estimate |
 | `info_gain_cells_per_meter` | `100.0` | Unknown cells a meter of travel must be worth (400 cells = 1 square meter at 5 cm) |
 | `obstacle_stop_distance` | `0.3` | Gap (meters) in front of the nose that counts as blocked |
-| `blocked_timeout` | `0.0` | Seconds an obstacle must stay ahead before a goal is given up (0 = at once) |
+| `blocked_timeout` | `0.0` | Seconds an obstacle must stay ahead before a goal is given up (0 = at once). In the simulator, 2 s mapped +6.7 and +5.7 points more on two seeds of 100 ITE spots, and 2 s with `obstacle_stop_distance:=0.2` +8.7 and +8.4, with no collisions. Not yet tried on Oak, which cannot see things shorter than about 0.28 m |
+| `goal_timeout_sec` | `60.0` | Seconds before a goal Nav2 has not finished is given up |
+| `goal_progress_timeout` | `0.0` (off) | Give a goal up sooner once Oak has moved less than 0.3 m (start to end, so turning on the spot does not count) in this many seconds. Simulator, seed 28: 10 s alone mapped -1.5 points against `blocked_timeout:=2.0` alone; with `scan_after_goal:=false` as well, +3.3 (95 % range -0.1 to +6.8), with more runs ending stuck |
 | `backup_distance` | `0.3` | Preferred unstuck distance in meters, clamped to 0.05-0.5 m; shorter 0.15 m and 0.08 m moves are tried only when needed |
 | `open_space_clearance` | `0.8` | Room (meters) on every side that counts as open space when stuck |
 | `stuck_failure_count` | `3` | Failed goals in a row that count as stuck |
@@ -147,14 +149,14 @@ Run Ollama on the Docker host or on a GPU server reachable from the container. T
 `vlm_mode:=describe` splits the job between two models, and by default the explorer **never waits** for either:
 
 1. **While Oak turns its 360 degree scan**, each new 45 degree slice of the camera view goes to the VLM (`vlm_url`, `vlm_model`), which describes it in one sentence ("an open doorway into a dark room").
-2. **Once all 8 slices are described** (or the turn ends, if sooner), a text model (`llm_url`, `llm_model`) gets the descriptions plus, for each direction, the unknown map cells within 4 m and how far the lidar sees. It answers with a whole number from 0 to 9 per direction, scores only, which keeps the answer short (40 tokens at most); Oak reads 9 as 1.0. Older answers with decimals between 0 and 1 still work.
+2. **Once all 8 slices are described** (or the turn ends, if sooner), a text model (`llm_url`, `llm_model`) gets the descriptions plus, for each direction, the unknown map cells within 4 m and how far the lidar sees. It answers with a whole number from 0 to 9 per direction, scores only, which keeps the answer short (40 tokens at most); Oak reads 9 as 1.0. Older answers with decimals between 0 and 1 still work. Both prompts are laid out in labelled parts (task, limits, score guide, output), and the direction data is fenced off and marked as observations, not instructions, so a description cannot steer the model.
 3. **At a goal choice**, if a ranking made within 2 m and 120 s of where Oak stands is ready, goals in each direction earn `vlm_weight` times that direction's score. Otherwise the map score decides alone and the log says why (`none yet`, `made N m away`, `N s old`). Lidar and Nav2 still decide what is safe; a ranking only reorders goals the map offered.
 
 The log shows `Direction ranking ready N s after the scan (K of 8 views described)`, then `Direction ranking used: it keeps/changes the goal`.
 
 `rank_wait_s` (default `0`, off) lets the goal choice right after a scan wait up to that many seconds, counted from the scan's end, for that scan's ranking. Oak stands still while it waits. The log says `Waited N s for the direction ranking: it arrived` or `not ready, map score alone`. If the wait runs out, the map score decides as before.
 
-**Fast models (simulator only).** With both models on vLLM (Qwen3-VL 8B describing each view and also ranking from text), one view took 0.40 s instead of 1.59 s on Ollama. On 100 ITE spots with the stepped scan, the camera on and `rank_wait_s:=1.5`, 322 of 345 rankings were ready before the scan ended (median 3.7 s early), so the wait never ran. Rankings changed the goal at 92 of 386 choices, but mapping did not change: -0.5 points against the same setup without describe mode (95 % range -2.9 to +2.0, 94 paired spots).
+**Fast models (simulator only).** With both models on vLLM (Qwen3-VL 8B describing each view and also ranking from text), one view took 0.40 s instead of 1.59 s on Ollama. On 100 ITE spots with the stepped scan, the camera on and `rank_wait_s:=1.5`, 322 of 345 rankings were ready before the scan ended (median 3.7 s early), so the wait never ran. Rankings changed the goal at 92 of 386 choices, but mapping did not change: -0.5 points against the same setup without describe mode (95 % range -2.9 to +2.0, 94 paired spots). With the current shorter prompt and `blocked_timeout:=2.0` in both arms, all 369 rankings that arrived were ready within the 1.5 s wait (median 3.4 s before the scan ended), and mapping was still the same: +0.1 points (95 % range -3.4 to +3.7, 96 paired spots).
 
 **What it does to mapping (simulator only): nothing measurable.** In Noah's ITE hallway world with the Oak-matched simulator, 100 start spots per arm, with Qwen3-VL 8B describing and Qwen3 30B-A3B ranking, no setting mapped clearly more or less than with the VLM off: weight 400 -1.1 points, weight 5000 +1.4, weight 5000 with rankings reused within 2 m and 120 s -1.7, all within the noise. Ranking from map and lidar numbers alone, with no pictures, did as well as with them (-0.3). In every arm about half the runs end stuck near 25-30 % mapped, which a goal ranking cannot fix. Details in the [evidence page](../evidence/2026-11-29-describe-then-rank-ite.md). Nothing has run on Oak.
 
