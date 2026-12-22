@@ -22,8 +22,10 @@ from go2_auto_mapper.vlm_ranking import (
     frontier_fact,
     vlm_shortlist,
     heading_bin,
+    match_choice,
     match_score,
     merge_scores,
+    parse_choice,
     parse_reply,
     vlm_bonus,
 )
@@ -230,6 +232,43 @@ def test_client_scores_in_the_background():
     assert result.scores == [0.8, NEUTRAL_SCORE, 0.3]
     assert result.reason == 'hallway'
     assert client.take_result() is None   # a result is handed out once
+
+
+def test_parse_choice_reads_one_supplied_candidate_id():
+    assert parse_choice('{"choice": "candidate_2", "reason": "doorway"}', 3) == (1, 'doorway')
+    assert parse_choice('Sure: {"choice": " candidate_1 "}', 1) == (0, '')
+
+
+def test_parse_choice_refuses_ids_it_did_not_offer():
+    assert parse_choice('{"choice": "candidate_4"}', 3)[0] is None
+    assert parse_choice('{"choice": "candidate_0"}', 3)[0] is None
+    assert parse_choice('{"choice": "the hallway"}', 3)[0] is None
+    assert parse_choice('{"scores": [0.8, 0.3]}', 2)[0] is None
+    assert parse_choice('no json here', 2) == (None, 'reply had no JSON')
+
+
+def test_client_maps_a_choice_back_to_the_goal_with_a_view():
+    def fake_post(url, payload, timeout, api_key):
+        return json.dumps({'choice': 'candidate_2', 'reason': 'open room'})
+
+    client = VlmClient('http://x', 'm', 1.0, encode=lambda f: f, post=fake_post)
+    # The middle goal has no picture, so the model sees two images and its
+    # candidate_2 is the third goal.
+    client.submit([(0, 0), (1, 0), (2, 0)], [b'a', None, b'c'])
+    result = wait_for_result(client)
+    assert result.choice == (2, 0)
+    assert result.scores is None
+    assert result.reason == 'open room'
+
+
+def test_match_choice_finds_the_chosen_goal_among_current_candidates():
+    ranking = Ranking([(0.0, 0.0), (3.0, 0.0)], None, '', 0.0, (3.0, 0.0))
+    near = (10.0, 3.1, 0.1)
+    far = (5.0, 0.0, 0.0)
+    assert match_choice(ranking, [far, near], 0.5) is near
+    assert match_choice(ranking, [far], 0.5) is None
+    assert match_choice(Ranking([], [0.5], '', 0.0), [near], 0.5) is None
+    assert match_choice(None, [near], 0.5) is None
 
 
 def test_client_reports_a_down_server_instead_of_raising():

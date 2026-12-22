@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: c8d6a39f7dd3
+verified: 53d323b70318
 ---
 
 # Auto mapper
@@ -31,7 +31,7 @@ ownership and scoring repairs separate when comparing behavior.
 1. **Look around first.** At start and after each goal, Oak turns a full circle using Nav2's Spin behavior, so the lidar sees everything around it and SLAM can place it on the map.
 2. **Find frontiers.** It scans `/map` for frontier squares and groups neighbours into regions; regions under 5 squares are treated as noise. Since 2026-10-17 this is one fast numpy pass: about 4.4 ms instead of 0.5 s on a 40 x 40 m map.
 3. **Pick a goal.** For each region it picks spots 0.8 m back into known space and at least 0.5 m from walls. It skips directions it was just blocked in, spots closer than 1.5 m, and spots without a clear straight line. Of the rest, it picks the one that would reveal the most: it casts 48 imaginary rays from each spot out to 4 m and counts unknown squares they would uncover, minus a cost per meter of walking.
-   **Optionally, ask a vision-language model (VLM).** With `vlm_mode` on, the best 4 spots are also shown to a VLM (Qwen3-VL 8B Instruct served by Ollama by default), plus the best spot on the longest unexplored edge when none of those 4 is on it (the reveal score alone tends to rank a long edge a little farther away below short near ones): one camera picture toward each, taken during the last 360 degree turn. It is also told what the map says about each spot (how far, how many unknown squares, how long its unexplored edge is, roughly from its square count, and which one is the longest edge Oak can head for now). It scores each from 0 to 1 for "will walking this way show a lot of new space" (a doorway or hallway scores high, a wall or dead end low), and that score is added to the reveal score. The VLM only reorders spots the map already found safe; lidar and Nav2 still decide where Oak can walk. See [Using the VLM](#using-the-vlm). In `active` mode with the panel's VLM view on, the VLM's suggested move also counts (it is told the lidar's distance each way when it suggests one): goals within 45 degrees of that direction are worth 300 more unknown squares (`vlm_suggest_weight`), unless the lidar sees something closer than 0.8 m that way or the suggestion is over 15 s old. A suggestion only picks among goals the map already found safe, and Nav2 still drives. "Stop" is not obeyed: it changes nothing.
+   **Optionally, ask a vision-language model (VLM).** With `vlm_mode` on, the best 4 spots are shown to a VLM (Qwen3-VL 8B Instruct served by Ollama by default), plus the best spot on the longest unexplored edge when none of those 4 is on it: one camera picture and a map fact per spot. The prompt labels them `candidate_1`, `candidate_2`, and so on. The model chooses exactly one ID from this safe shortlist and gives a short reason; it does not invent a goal or score every candidate. `shadow` logs its pick but keeps the map choice. `active` uses the selected candidate. The map, lidar, and Nav2 still control safety and navigation. In `active` mode with the panel's VLM view on, the separate VLM direction suggestion can also affect the candidate ranking. See [Using the VLM](#using-the-vlm).
 4. **Go.** It sends the goal to [Nav2](nav2.md) on `/navigate_to_pose`, exactly like clicking "Nav2 Goal" in RViz, so Nav2's obstacle avoidance still applies.
 5. **Learn from it.** If a visit did not shrink the frontier (the opening can't be seen into), that frontier is skipped for 2 minutes. Failed goals are also skipped for 2 minutes.
 6. **Get unstuck.** If something is within 0.3 m of the nose, it cancels the goal and checks short moves backward, left and right against the live `/scan` and Nav2's local costmap. It tries the configured distance first, then bounded 0.15 m and 0.08 m fallbacks when the longer move cannot fit, sliding at 0.2 m/s along the safest one. Slower than about 0.15 m/s, Oak stands still instead of walking, so a 0.1 m/s slide never moved it (issue #134). These moves go out on `/cmd_vel_mapper`, a [twist_mux](twist-mux.md) input at priority 6 (above Nav2, below keyboard and gamepad). If no slide is safe, it asks Nav2 to turn Oak in place toward the most open direction (at most once every 10 s). If Nav2 refuses that turn too, Oak stops only until the next fresh scan. Then it hands control back to the loop, which asks Nav2 for a new goal.
@@ -95,7 +95,7 @@ frontier, change a threshold or send motion.
 | `scan_yaw` | `6.283` (2 pi) | How far to turn per scan, in radians |
 | `scan_time_allowance` | `30.0` | Seconds Nav2 has to finish the turn before giving up |
 | `scan_steps` | `1` | Turn each scan in this many pieces; a refused piece sends the rest the other way round (see [Stepped scan](#stepped-scan)). The benchmarks below used `4` |
-| `vlm_mode` | `off` | `off`; `shadow` (ask the VLM and log its pick, but use the map score); `active` (add the VLM's score); `describe` (the VLM describes the views and a text model ranks directions; see [Describe mode](#describe-mode)) |
+| `vlm_mode` | `off` | `off`; `shadow` (ask the VLM and log its candidate ID, but use the map choice); `active` (use the VLM's selected safe candidate); `describe` (the VLM describes the views and a text model ranks directions; see [Describe mode](#describe-mode)) |
 | `llm_url` | `http://localhost:11434/v1/chat/completions` | Describe mode: the text model's OpenAI-style chat address; `LLM_URL` overrides it |
 | `llm_model` | `qwen3:30b-a3b-instruct-2507-q4_K_M` | Describe mode: the text model that ranks the directions; `LLM_MODEL` overrides it |
 | `describe_views` | `true` | Describe mode: `false` sends no pictures to the VLM, so the text model ranks from the map and lidar numbers alone (for comparing) |
@@ -104,7 +104,7 @@ frontier, change a threshold or send motion.
 | `vlm_url` | Ollama on port 11434 | OpenAI-style chat address. Windows Compose uses `host.docker.internal`. Set `VLM_URL` to use another server. |
 | `vlm_model` | `qwen3-vl:8b-instruct` | Model name the server knows it by (this is Ollama's name; `VLM_MODEL` in the environment overrides it) |
 | `direction_scorer_weights` | empty (off) | A learned straight-line goal score in place of the map score: five numbers `w1,w2,w3,w4,constant` for unknown cells and lidar distance in the goal's direction, goal distance, and unknown cells seen from the goal spot. Seven numbers add two more weights, for the log of the goal distance and of the goal-spot unknown cells, before the constant; so the cost of distance can bend instead of growing in a straight line. Falls back to the map score when a fact is missing. For simulator tests: a seven-weight line fit to cells revealed per second ranked ITE goals better than the map score on paper, but mapped only +0.8 points more over 187 paired ITE spots (95 % range -0.9 to +2.4) |
-| `vlm_weight` | `400.0` | How much the VLM counts: from a sure "no" to a sure "yes" is worth this many unknown cells (400 = 1 square meter) |
+| `vlm_weight` | `400.0` | How much a score counts: from a sure "no" to a sure "yes" is worth this many unknown cells (400 = 1 square meter). Used by describe mode's direction scores and by older score-list VLM replies; a direct candidate-ID choice does not use it |
 | `vlm_timeout` | `8.0` | Seconds to wait for the VLM before going with the map score alone |
 | `nav_log_dir` | empty | Folder for the navigation log; empty is off |
 | `random_goal_share` | `0.0` | Chance (0-1) that a goal is drawn at random from the safe goals instead of taking the best one; only for collecting training data |
@@ -116,7 +116,7 @@ frontier, change a threshold or send motion.
 
 Set `NAV_LOG_DIR` in the container's environment (or the `nav_log_dir` parameter) and the explorer keeps a diary in that folder: `goals.jsonl` has one line per goal, with where Oak was, the goal, how it ended (`reached`, `failed` or `paused`), how many new map squares it led to (`revealed_cells`), and any recovery moves or stuck moments. With the VLM on, it also saves the camera picture toward the goal. Off by default. It is there for reading a run afterwards, and as training data if the VLM is ever fine-tuned: a picture labeled by what walking that way really showed. Each goal is written when the next one is sent, and the last one when the explorer stops.
 
-With the VLM on (`shadow` or `active`), it also writes `decisions.jsonl`: one line per VLM ranking, with every candidate goal, the map score's pick, the VLM's pick, and the map at that moment saved beside it (`map_0001.npz` and so on). In `shadow` mode the VLM's pick is never driven to, so this is the only trace of what it would have done; the [Simulator](simulator.md#score-vlm-decisions) can score each pick against the true map.
+With the VLM on (`shadow` or `active`), it also writes `decisions.jsonl`: one line per VLM choice, with every candidate goal, the map pick, the selected candidate ID, and the map at that moment saved beside it (`map_0001.npz` and so on). In `shadow` mode the VLM's pick is never driven to, so this is the only trace of what it would have done; the [Simulator](simulator.md#score-vlm-decisions) can score each pick against the true map.
 Each goal line also says what the last scan showed in each of 8 directions (unknown map cells within 4 m, how far the lidar sees, and in describe mode what the camera saw), which of those directions the goal lies in, and whether the goal was drawn at random (`random_goal_share`). That is training data for a learned direction scorer: what each direction looked like, and what walking one of them really revealed. With `random_goal_share` above 0 Oak explores worse on purpose, so leave it at 0 except when collecting data in the simulator.
 
 ### SocialNav paths (watch only)
@@ -142,7 +142,7 @@ Run Ollama on the Docker host or on a GPU server reachable from the container. T
    ```
 
    On Linux or WSL, use `docker compose run --rm` with the same service and launch arguments.
-4. Look for `VLM agrees` or `VLM differs` in the explorer log. The log includes both picks, the scores and the model's reason.
+4. Look for `VLM agrees` or `VLM differs` in the explorer log. The log includes both picks and the model's reason.
 
 ### Describe mode
 
@@ -151,6 +151,8 @@ Run Ollama on the Docker host or on a GPU server reachable from the container. T
 1. **While Oak turns its 360 degree scan**, each new 45 degree slice of the camera view goes to the VLM (`vlm_url`, `vlm_model`), which describes it in one sentence ("an open doorway into a dark room").
 2. **Once all 8 slices are described** (or the turn ends, if sooner), a text model (`llm_url`, `llm_model`) gets the descriptions plus, for each direction, the unknown map cells within 4 m and how far the lidar sees. It answers with a whole number from 0 to 9 per direction, scores only, which keeps the answer short (40 tokens at most); Oak reads 9 as 1.0. Older answers with decimals between 0 and 1 still work. Both prompts are laid out in labelled parts (task, limits, score guide, output), and the direction data is fenced off and marked as observations, not instructions, so a description cannot steer the model.
 3. **At a goal choice**, if a ranking made within 2 m and 120 s of where Oak stands is ready, goals in each direction earn `vlm_weight` times that direction's score. Otherwise the map score decides alone and the log says why (`none yet`, `made N m away`, `N s old`). Lidar and Nav2 still decide what is safe; a ranking only reorders goals the map offered.
+
+The view prompt carries a short example, and the ranking prompt a score guide (0-2 little new space up to 8-9 strong evidence). Neither model issues a motion command or makes the safety decision.
 
 The log shows `Direction ranking ready N s after the scan (K of 8 views described)`, then `Direction ranking used: it keeps/changes the goal`.
 
@@ -204,8 +206,8 @@ From the package README and Luis's commits (Oct 14-19):
 - **People positions are rough.** They come from the camera's box-height guess (see [Object detection](object-detection.md)), so Oak can wait for a person who is farther away than they look, or steer around one who is not quite where they seem. The camera only looks forward, so people behind or beside Oak are not seen. TODO(Luis): test with people in the lab.
 - **Waiting too long gets the goal dropped.** Nav2 gives up a goal after 10 s without movement (`movement_time_allowance`); the 6 s wait stays under that, so don't raise one without the other.
 - **Big maps** make each step slower, because the whole map is rescanned every cycle.
-- **VLM server down or slow** (tunnel closed, server off, wrong address): it logs "VLM gave no ranking" with the reason, uses the map score alone, and tries again after 30 s. Exploring never stops for it. In `active` mode each goal can wait up to `vlm_timeout` seconds first.
-- **VLM has nothing to look at.** The camera only sees ahead, so a spot gets a neutral score when no picture faces it (for example right after a move, before the next 360 degree turn). The VLM is new and untested on Oak (added 2026-10-28).
+- **VLM server down or slow** (tunnel closed, server off, wrong address): it logs the error, uses the map choice, and retries after 30 s. Exploring never stops for it. In `active` and `shadow` modes, a goal choice can wait up to `vlm_timeout` seconds for the response.
+- **VLM has no current view of a candidate.** The camera only sees ahead, so if none of the shortlisted goals has a recent facing picture (for example right after a move, before the next 360 degree turn), the explorer uses the map choice. Candidates without a view are not sent to the model. The VLM is new and untested on Oak (added 2026-10-28).
 
 ## Who's on it and what's next
 
