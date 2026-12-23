@@ -94,6 +94,7 @@ from go2_auto_mapper.socialnav_follow import (
 from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
 from go2_auto_mapper.goal_progress import GoalProgress, is_pinned
+from go2_auto_mapper.goal_snap import snap_goal
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -249,6 +250,12 @@ class FrontierExplorer(Node):
         # 0.3 m in that many seconds (goal_progress.py). 0 is off.
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
+
+        # Moving a frontier goal onto floor Oak can reach (goal_snap.py):
+        # the nearest cell joined to Oak and goal_snap_wall_gap meters from
+        # walls, within goal_snap_radius meters. 0 is off.
+        self.declare_parameter('goal_snap_radius', 0.0)
+        self.declare_parameter('goal_snap_wall_gap', 0.2)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
@@ -480,6 +487,9 @@ class FrontierExplorer(Node):
         # Optionally give up sooner on a goal Oak has stopped making progress on.
         self.goal_progress = GoalProgress(
             self.get_parameter('goal_progress_timeout').value)
+        self.goal_snap_radius = float(self.get_parameter('goal_snap_radius').value)
+        self.goal_snap_wall_gap = float(
+            self.get_parameter('goal_snap_wall_gap').value)
 
         # Nav2's behavior server turns or backs the robot up, checking the
         # local costmap for collisions. One maneuver runs at a time.
@@ -3660,6 +3670,8 @@ class FrontierExplorer(Node):
             f'size={size}'
         )
 
+        x, y = self.snap_to_reachable(robot_x, robot_y, x, y)
+
         if self.socialnav_mode == 'active':
             sent = self.start_socialnav_goal(x, y)
         else:
@@ -3669,6 +3681,34 @@ class FrontierExplorer(Node):
             keys = self.frontier_keys(frontier)
             self.goal_frontier = (keys, len(keys))
             self.log_goal_sent(robot_x, robot_y, x, y, size, score)
+
+    def snap_to_reachable(self, robot_x, robot_y, x, y):
+        """With goal_snap_radius set, move (x, y) to the nearest map cell Oak
+        can reach; unchanged when it already can, or nothing near it can."""
+        if self.goal_snap_radius <= 0 or self.map is None:
+            return x, y
+        resolution = self.map.info.resolution
+        robot = tuple(int(v) for v in self.world_to_grid(robot_x, robot_y))
+        goal = tuple(int(v) for v in self.world_to_grid(x, y))
+        snapped = snap_goal(
+            self.map.data, self.map.info.width, self.map.info.height,
+            robot, goal,
+            wall_gap=int(math.ceil(self.goal_snap_wall_gap / resolution)),
+            radius=int(self.goal_snap_radius / resolution),
+        )
+        if snapped is None:
+            self.get_logger().info(
+                'Goal snap: nothing Oak can reach near this goal; sending it '
+                'as is.')
+            return x, y
+        if snapped == goal:
+            return x, y
+        new_x, new_y = self.grid_to_world(*snapped)
+        moved = math.hypot(new_x - x, new_y - y)
+        self.get_logger().info(
+            f'Goal snap: moved the goal {moved:.2f} m to x={new_x:.2f}, '
+            f'y={new_y:.2f}, where Oak can reach it.')
+        return new_x, new_y
 
     def score_with_line(self, pool, revealed):
         """
