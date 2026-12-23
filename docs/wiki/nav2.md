@@ -2,7 +2,7 @@
 title: Nav2
 parent: maps-nav
 code: [src/go2_robot_sdk/config/nav2_params.yaml, src/go2_robot_sdk/launch/navigation.launch.py]
-verified: 002dd378424b
+verified: 6fdaa0eaee06
 ---
 
 # Nav2
@@ -18,6 +18,7 @@ Nav2 (Navigation 2) is the standard ROS navigation system. Oak uses it mostly as
 - **Costmaps.** A costmap is a copy of the map where every 5 cm square gets a "cost": 0 for open floor, highest for a wall, and a cushion of rising cost around each wall (0.55 m, the `inflation_radius`). Think of the area around furniture painted in "don't go here" shades, darker the closer you get. There are two: a **global costmap** of the whole room on the `map` frame, for planning, and a **local costmap**, a 20 x 20 m window around the robot on the `odom` frame, for steering. Both mark and clear obstacles from the live lidar `/scan`. The local costmap counts squares it has never seen as free: counting them as unknown made the full-body check reject every turn next to unmapped floor on Oak. The local costmap is sent out in full twice a second on `/local_costmap/costmap`, even when Oak stands still, so the [Auto mapper](auto-mapper.md) always gets a fresh one.
 - **Planner.** The Smac Hybrid planner finds a path through the global costmap that a robot with Oak's footprint (0.81 m long, 0.40 m wide) can follow. It will not plan through unknown space.
 - **Controller.** The DWB controller runs 10 times a second, tries out small moves and picks the one that follows the path best without hitting anything, then publishes a speed command on `/cmd_vel`. Top speed is 0.3 m/s forward and 1.0 rad/s turning (the velocity smoother caps it the same). Oak's `/odom` carries no speed, so DWB plans every cycle as if Oak were standing still; its acceleration limits are set high (5 m/s², 10 rad/s²) so a plan can reach full speed in one cycle, and the velocity smoother still limits the real ramp.
+- **Arriving and progress.** A goal counts as reached within 0.25 m of the spot, facing any direction (`yaw_goal_tolerance` 3.14, set by an experiment commit on 2026-11-16 whose message says it was for one ranking batch only; TODO(Max): keep it on master or go back to 0.25). If Oak moves less than 0.1 m in 10 s, the controller gives up with "Failed to make progress".
 - **Behaviors.** Spin, back up, drive on heading and wait, used for recoveries. The [Auto mapper](auto-mapper.md) uses Spin for its 360 degree scans.
 
 Nav2's `/cmd_vel` goes into [twist_mux](twist-mux.md) at priority 5: the gamepad (10) and keyboard (9) override it, and the auto mapper's recovery moves (6) beat it.
@@ -37,12 +38,14 @@ From the repo's records and Luis's comments in `nav2_params.yaml`:
 
 - **"Starting point in lethal space"** on 2026-10-11: the lidar marked Oak's own body as an obstacle. The 0.1 m minimum range should fix it; retest pending ([Test log](test-log.md)).
 - **Floor seen as a wall.** With the 3D cloud as a source, drifting floor points filled the costmap with "lethal" cells, so the robot stopped. Now both costmaps use `/scan` only.
-- **Walking into walls.** At a 3 Hz controller the robot covered about 0.2 m between corrections and drifted into walls (now 10 Hz). With `max_vel_x` 3.0 but the smoother capping at 0.5, the robot did not follow its own plan (now both 0.5). A collision check that looked only at the robot's center let the 0.36 m nose touch walls (now checks the full footprint).
+- **Walking into walls.** At a 3 Hz controller the robot covered about 0.2 m between corrections and drifted into walls (now 10 Hz). With `max_vel_x` 3.0 but the smoother capping at 0.5, the robot did not follow its own plan (now both capped, at 0.3 m/s forward). A collision check that looked only at the robot's center let the 0.36 m nose touch walls (now checks the full footprint).
 - **Paths hugging walls** at a 0.25 m cushion (now 0.55 m).
 - **Global costmap blind to live obstacles**: a relative topic name pointed at a topic nobody published (now absolute `/scan`).
 - **Not driving at all** under `webrtc_web.launch.py`, which skips twist_mux ([Decisions](decisions.md), follow-up 6).
 - **Auto mapper waiting forever for a costmap.** Nav2 used to re-send the full local costmap only when its rolling window moved, so after Oak stopped or spun in place the [auto mapper](auto-mapper.md) never got a fresh one and stalled ("timed out waiting for fresh costmap"). Found in the [Simulator](simulator.md); `always_send_full_costmap: True` on the local costmap fixes it. Not yet confirmed on Oak.
-- **Blind outside the scan's height band.** `/scan` keeps only points from 0.1 m below to 0.5 m above the body center (`robot.launch.py`), so Nav2 cannot see anything lower or higher than that.
+- **Goals it cannot plan to.** In the [Simulator](simulator.md) (December 2026, about 700 refused goals), the goals the planner had no path to sat right at the edge of unmapped space (median 0.07 m from it on the final map, against 1.2 m for goals Oak reached) and nearer walls (28 % inside the 0.55 m cushion, against 16 %). Because the planner will not cross unknown space, a goal seen through a gap it cannot fit through has no path.
+- **Oak stuck in place.** Most goals the [Auto mapper](auto-mapper.md) gives up for no progress (707 of 1034 in the simulator) had Oak not moving at all: the controller never got it started from that spot, and the next goal from the same spot failed the same way.
+- **Blind outside the scan's height band.** `/scan` keeps only points from 0.25 m below to 0.5 m above the body center (`robot.launch.py`), so Nav2 cannot see anything lower or higher than that.
 
 ## Who's on it and what's next
 
