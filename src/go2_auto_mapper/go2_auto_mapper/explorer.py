@@ -93,7 +93,7 @@ from go2_auto_mapper.socialnav_follow import (
 )
 from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
-from go2_auto_mapper.goal_progress import GoalProgress
+from go2_auto_mapper.goal_progress import GoalProgress, is_pinned
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -3452,6 +3452,15 @@ class FrontierExplorer(Node):
             self.record_escape_interrupted()
         elif moved is not None:
             self.record_goal_failure('no progress')
+            if is_pinned(moved):
+                # Nav2's controller could not move Oak from here; another
+                # Nav2 goal from the same spot fails the same way. Back up
+                # on the mapper's own input first (a turn if no move fits).
+                self.get_logger().warn(
+                    'Oak has not moved at all on this goal; backing up '
+                    'before the next one.'
+                )
+                self.backup_pending = True
         else:
             self.record_goal_failure()
         self.current_goal_handle = None

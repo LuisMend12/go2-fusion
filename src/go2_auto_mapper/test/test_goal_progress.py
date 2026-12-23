@@ -1,6 +1,6 @@
 """Tests for goal_progress.GoalProgress, which notices when Oak stops getting anywhere."""
 
-from go2_auto_mapper.goal_progress import GoalProgress
+from go2_auto_mapper.goal_progress import GoalProgress, is_pinned
 
 WINDOW_SEC = 10.0
 MIN_MOVE_M = 0.3
@@ -53,3 +53,11 @@ def test_reset_forgets_the_last_goal():
     progress.reset()
     progress.add(12.0, (1.0, 1.0))
     assert progress.stalled_move(12.0) is None
+
+
+def test_pinned_means_oak_never_got_going():
+    assert is_pinned(0.0)
+    assert is_pinned(0.04)
+    assert not is_pinned(0.05)
+    assert not is_pinned(0.2)    # stalled, but it was moving
+    assert not is_pinned(None)   # not stalled at all
