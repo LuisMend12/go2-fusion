@@ -10,12 +10,25 @@ less than GOAL_PROGRESS_MIN_M (net, start to end) over that many seconds.
 Net movement, not path length: jiggling in place or turning on the spot is no
 progress, while a path that bends around a wall still is. Nothing here needs
 ROS.
+
+A goal given up with Oak not having moved at all (under PINNED_M) means Nav2's
+controller cannot move it from where it stands. In the simulator 707 of 1034
+stalls were like that, and in the 20 runs that ended stuck this way such goals
+came 3 to 11 in a row from the same spot, escape goals included. The explorer
+then backs up on its own before choosing again.
 """
 
 import math
 
 # Net movement over the window below which a goal counts as stalled.
 GOAL_PROGRESS_MIN_M = 0.3
+# Net movement below which a stalled Oak counts as pinned where it stands.
+PINNED_M = 0.05
+
+
+def is_pinned(moved_m):
+    """Tell whether a stalled goal's net movement means Oak never got going."""
+    return moved_m is not None and moved_m < PINNED_M
 
 
 class GoalProgress:

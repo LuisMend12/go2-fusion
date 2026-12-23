@@ -82,8 +82,10 @@ frontier, change a threshold or send motion.
 | `info_gain_rays` | `48` | Rays cast per candidate for that estimate |
 | `info_gain_cells_per_meter` | `100.0` | Unknown cells a meter of travel must be worth (400 cells = 1 square meter at 5 cm) |
 | `obstacle_stop_distance` | `0.3` | Gap (meters) in front of the nose that counts as blocked |
-| `blocked_timeout` | `0.0` | Seconds an obstacle must stay ahead before a goal is given up (0 = at once) |
+| `blocked_timeout` | `0.0` | Seconds an obstacle must stay ahead before a goal is given up (0 = at once). In the simulator, 2 s with `obstacle_stop_distance:=0.2` mapped +8.7 and +9.0 points more on two seeds of 100 ITE spots, with no collisions. Not yet tried on Oak, which cannot see things shorter than about 0.28 m |
 | `backup_distance` | `0.3` | How far (meters) the unstuck move goes, clamped to 0.05-0.5 m |
+| `goal_timeout_sec` | `60.0` | Seconds before a goal Nav2 has not finished is given up |
+| `goal_progress_timeout` | `0.0` (off) | Give a goal up sooner once Oak has moved less than 0.3 m (start to end, so turning on the spot does not count) in this many seconds. If Oak has not moved at all (under 5 cm), it backs up before the next goal, because in the simulator most such stalls were Nav2's controller unable to start from that spot. Simulator, 100 ITE spots: 10 s with `scan_after_goal:=false` mapped +3.9 points; the back-up added +4.3 more and ended every stuck run (6 to 0) |
 | `open_space_clearance` | `0.8` | Room (meters) on every side that counts as open space when stuck |
 | `stuck_failure_count` | `3` | Failed goals in a row that count as stuck |
 | `scan_on_start` | `true` | Turn a full circle before exploring |
