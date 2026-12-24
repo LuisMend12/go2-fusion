@@ -20,6 +20,16 @@ FINISHED_ENOUGH_SHARE = 0.5
 FULL_TURN_SHARE = 0.95
 
 
+def escape_scan_size(scan_yaw, scan_steps, escape_yaw):
+    """Return (turn, steps) for a scan of up to `escape_yaw` radians, in steps
+    about the size of a normal scan's (`scan_yaw` in `scan_steps` steps)."""
+    turn = min(abs(escape_yaw), abs(scan_yaw))
+    if abs(scan_yaw) < 1e-9:
+        return turn, 1
+    steps = max(1, round(scan_steps * turn / abs(scan_yaw)))
+    return turn, steps
+
+
 class ScanPlan:
     """The pieces of one stepped scan, and what they have covered so far."""
 

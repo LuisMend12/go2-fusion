@@ -42,7 +42,8 @@ def explorer_stub(position=(5.0, 5.0), use_spot_memory=True, blacklisted=()):
         last_escape_time=None, open_space_clearance=0.8, goal_is_escape=False,
         goal_frontier=None, consecutive_failures=0, stuck_failure_count=3,
         latest_scan=None, scan_yaw=2.0 * math.pi, scan_age=0.1,
-        scan_steps=1, scan_full_turn=True,
+        scan_steps=1, scan_full_turn=True, last_scan_yaw=2.0 * math.pi,
+        scan_is_escape=False, escape_scan_yaw=2.0 * math.pi,
         goal_active=False, goal_sent_time=None, goal_timeout_sec=60.0,
         goal_progress=GoalProgress(0.0),
         current_goal=None, current_goal_handle=None, goal_sequence=0,
@@ -390,7 +391,7 @@ def test_a_patchy_scan_is_not_remembered():
 def test_a_partial_scan_turn_is_not_remembered():
     node = explorer_stub()
     node.latest_scan = scan([2.0] * 360)
-    node.scan_yaw = math.pi
+    node.last_scan_yaw = math.pi
     node.remember_scan_spot()
     assert node.spot_memory.spots == ()
 

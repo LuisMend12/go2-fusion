@@ -19,7 +19,9 @@ def explorer_stub():
         scan_steps=4, scan_yaw=2.0 * math.pi, scan_time_allowance=30.0,
         scan_plan=None, scan_plan_started=None, scan_full_turn=True, scan_pending=True,
         spin_client=object(), messages=messages, sent=sent, scans_started=0,
+        scan_is_escape=False, escape_scan_yaw=2.0 * math.pi,
     )
+    node.next_scan_size = lambda: FrontierExplorer.next_scan_size(node)
     logger = SimpleNamespace(
         info=lambda m, **k: messages.append(m), warn=lambda m, **k: messages.append(m))
     node.get_logger = lambda: logger
@@ -77,3 +79,15 @@ def test_half_a_turn_with_gaps_counts_as_a_scan_but_not_a_full_look_around():
     results = [step(node, s) for s in outcomes]
     assert results[-1] == 4
     assert not node.scan_full_turn          # spot memory won't trust it
+
+
+def test_the_scan_after_an_escape_turns_only_escape_scan_deg():
+    node = explorer_stub()
+    node.scan_is_escape, node.escape_scan_yaw = True, math.pi
+    results = [step(node, 4) for _ in range(2)]
+    assert [yaw for _, yaw, _ in node.sent] == [QUARTER] * 2
+    assert results == [None, 4]
+    assert not node.scan_full_turn          # spot memory won't trust it
+    assert not node.scan_is_escape          # the next scan is a full one again
+    step(node, 4)
+    assert node.scan_plan.total == 2.0 * math.pi

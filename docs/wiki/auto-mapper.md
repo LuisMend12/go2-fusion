@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: f5319f8489e3
+verified: d32b1d2c8181
 ---
 
 # Auto mapper
@@ -95,6 +95,7 @@ frontier, change a threshold or send motion.
 | `scan_yaw` | `6.283` (2 pi) | How far to turn per scan, in radians |
 | `scan_time_allowance` | `30.0` | Seconds Nav2 has to finish the turn before giving up |
 | `scan_steps` | `1` | Turn each scan in this many pieces; a refused piece sends the rest the other way round (see [Stepped scan](#stepped-scan)). The benchmarks below used `4` |
+| `escape_scan_deg` | `360.0` | How far Oak turns, in degrees, for the scan after it reaches open space when getting unstuck; `0` skips that scan. A shorter scan keeps the same step size (180 with `scan_steps` 4 is two quarter turns) and does not count as a full look around for spot memory. In the simulator these scans took about 40 s each; whether a shorter one maps more floor is not yet measured |
 | `vlm_mode` | `off` | `off`; `shadow` (ask the VLM and log its candidate ID, but use the map choice); `active` (use the VLM's selected safe candidate); `describe` (the VLM describes the views and a text model ranks directions; see [Describe mode](#describe-mode)) |
 | `llm_url` | `http://localhost:11434/v1/chat/completions` | Describe mode: the text model's OpenAI-style chat address; `LLM_URL` overrides it |
 | `llm_model` | `qwen3:30b-a3b-instruct-2507-q4_K_M` | Describe mode: the text model that ranks the directions; `LLM_MODEL` overrides it |

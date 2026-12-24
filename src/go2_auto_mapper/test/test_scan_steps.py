@@ -1,6 +1,6 @@
 import math
 
-from go2_auto_mapper.scan_steps import ScanPlan
+from go2_auto_mapper.scan_steps import ScanPlan, escape_scan_size
 
 QUARTER = math.pi / 2
 FULL = 2 * math.pi
@@ -77,3 +77,19 @@ def test_one_step_is_the_old_single_turn():
     plan = ScanPlan(FULL, steps=1)
     assert run(plan, [True]) == [FULL]
     assert plan.full_turn()
+
+
+def test_half_turn_escape_scan_keeps_the_step_size():
+    turn, steps = escape_scan_size(FULL, 4, math.pi)
+    assert turn == math.pi and steps == 2
+    plan = ScanPlan(turn, steps)
+    assert run(plan, [True, True]) == [QUARTER, QUARTER]
+    assert not plan.full_turn()
+
+
+def test_escape_scan_never_turns_more_than_a_normal_scan():
+    assert escape_scan_size(FULL, 4, 3 * FULL) == (FULL, 4)
+
+
+def test_small_escape_scan_still_takes_one_step():
+    assert escape_scan_size(FULL, 4, math.radians(30)) == (math.radians(30), 1)

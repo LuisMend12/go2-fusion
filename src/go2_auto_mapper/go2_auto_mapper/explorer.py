@@ -94,7 +94,7 @@ from go2_auto_mapper.socialnav_follow import (
 from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
 from go2_auto_mapper.goal_progress import GoalProgress, is_pinned
-from go2_auto_mapper.scan_steps import ScanPlan
+from go2_auto_mapper.scan_steps import ScanPlan, escape_scan_size
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
     direction_bonus,
@@ -223,6 +223,10 @@ class FrontierExplorer(Node):
         # wall) sends the next steps the other way round instead of ending
         # the whole scan.
         self.declare_parameter('scan_steps', 1)
+        # How far the scan after reaching open space on an escape turns, in
+        # degrees (at most scan_yaw), in steps the size of scan_steps' steps.
+        # 0 skips that scan. In the simulator these scans took about 40 s each.
+        self.declare_parameter('escape_scan_deg', 360.0)
         # Collecting training data for a direction scorer (direction_log.py):
         # with this chance a goal is drawn at random from the safe pool instead
         # of taking the best one, so the log also shows what skipped directions
@@ -304,6 +308,12 @@ class FrontierExplorer(Node):
             'scan_time_allowance'
         ).value
         self.scan_steps = max(1, int(self.get_parameter('scan_steps').value))
+        self.escape_scan_yaw = math.radians(
+            float(self.get_parameter('escape_scan_deg').value))
+        # Whether the next scan is the one after reaching open space, and the
+        # turn the last scan asked for.
+        self.scan_is_escape = False
+        self.last_scan_yaw = self.scan_yaw
         # The stepped scan in progress (scan_steps > 1), with when it began.
         self.scan_plan = None
         self.scan_plan_started = None
@@ -2157,8 +2167,10 @@ class FrontierExplorer(Node):
                     self.escape_spot = None
                 self.log_goal_ended('reached')
 
-                if self.scan_after_goal or self.goal_is_escape:
+                escape_scan = self.goal_is_escape and self.escape_scan_yaw > 0
+                if self.scan_after_goal or escape_scan:
                     self.scan_pending = True
+                    self.scan_is_escape = escape_scan
 
                 # Check the target frontier shrank, after the scan if there
                 # is one (see verify_frontier_shrank).
@@ -2280,6 +2292,7 @@ class FrontierExplorer(Node):
         self.dead_frontiers = []
         self.blocked_time = None
         self.scan_pending = True
+        self.scan_is_escape = False
 
         self.get_logger().info('Scan requested.')
         response.success = True
@@ -2300,16 +2313,28 @@ class FrontierExplorer(Node):
             self.start_scan_step()
             return
 
+        yaw, _ = self.next_scan_size()
+        allowance = self.scan_time_allowance * yaw / self.scan_yaw
         goal = Spin.Goal()
-        goal.target_yaw = float(self.scan_yaw)
-        goal.time_allowance = Duration(sec=int(self.scan_time_allowance))
+        goal.target_yaw = float(yaw)
+        goal.time_allowance = Duration(sec=max(1, int(math.ceil(allowance))))
 
         if self.start_maneuver(
-            self.spin_client, goal, 'Scan', self.scan_time_allowance
+            self.spin_client, goal, 'Scan', allowance
         ):
             self.scan_pending = False
+            self.scan_is_escape = False
+            self.last_scan_yaw = yaw
             self.scene_scan_started()
-            self.get_logger().info('Turning in place to scan the surroundings.')
+            self.get_logger().info(
+                f'Turning in place {math.degrees(yaw):.0f} deg to scan the surroundings.')
+
+    def next_scan_size(self):
+        """The turn (radians) and steps for the next scan: shorter after
+        reaching open space on an escape when escape_scan_deg says so."""
+        if not self.scan_is_escape:
+            return self.scan_yaw, self.scan_steps
+        return escape_scan_size(self.scan_yaw, self.scan_steps, self.escape_scan_yaw)
 
     def start_scan_step(self):
         """Send the next piece of a stepped scan, starting a new scan if none
@@ -2321,7 +2346,7 @@ class FrontierExplorer(Node):
             and now - self.scan_plan_started > SCAN_PLAN_MAX_AGE_SEC
         )
         if fresh:
-            plan = ScanPlan(self.scan_yaw, self.scan_steps)
+            plan = ScanPlan(*self.next_scan_size())
         else:
             plan = self.scan_plan
         turn = plan.next_turn()
@@ -2336,10 +2361,12 @@ class FrontierExplorer(Node):
         self.scan_pending = False
         self.scan_plan = plan
         if fresh:
+            self.scan_is_escape = False
             self.scan_plan_started = now
             self.scene_scan_started()
             self.get_logger().info(
-                f'Turning in place to scan the surroundings, in {self.scan_steps} steps.')
+                f'Turning in place to scan the surroundings, in {plan.steps} steps '
+                f'({math.degrees(plan.total):.0f} deg).')
         else:
             self.get_logger().info(
                 f'Scan step {plan.asked}: turning {math.degrees(turn):.0f} deg '
@@ -3282,7 +3309,7 @@ class FrontierExplorer(Node):
         # A stepped scan proves a full look around only if its steps added up
         # to one; a single turn, if it was asked for a full turn.
         full_turn = (self.scan_full_turn if self.scan_steps > 1
-                     else self.scan_yaw >= 0.95 * 2.0 * math.pi)
+                     else self.last_scan_yaw >= 0.95 * 2.0 * math.pi)
         if (
             not full_turn
             or age is None or age > SCAN_MAX_AGE_SEC
