@@ -250,6 +250,11 @@ class FrontierExplorer(Node):
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
 
+        # Seconds between exploration loop runs: how soon after a goal ends
+        # the next one is picked. In the simulator, about 3 s per reached goal
+        # went to waiting for the next run at 2.0.
+        self.declare_parameter('loop_period', DEFAULT_LOOP_PERIOD_SEC)
+
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
         # nearest spot with open_space_clearance meters of room on every
@@ -545,8 +550,17 @@ class FrontierExplorer(Node):
         self.pending_submissions = []
 
         # Don't start immediately.
+        loop_period = float(self.get_parameter('loop_period').value)
+        if loop_period <= 0:
+            self.get_logger().warn(
+                f'loop_period {loop_period} is not positive; using '
+                f'{DEFAULT_LOOP_PERIOD_SEC}.')
+            loop_period = DEFAULT_LOOP_PERIOD_SEC
+        # Same wait in seconds before escaping "no usable goal", whatever
+        # the period.
+        self.stuck_no_goal_cycles = no_goal_cycles_for(loop_period)
         self.timer = self.create_timer(
-            2.0,
+            loop_period,
             self.exploration_loop
         )
 
@@ -3644,7 +3658,7 @@ class FrontierExplorer(Node):
                 throttle_duration_sec=10.0
             )
             self.no_goal_cycles += 1
-            if self.no_goal_cycles >= STUCK_NO_GOAL_CYCLES:
+            if self.no_goal_cycles >= self.stuck_no_goal_cycles:
                 self.no_goal_cycles = 0
                 self.request_escape('no usable goal')
             return
@@ -3920,8 +3934,18 @@ LEFTOVER_CELLS_MAX = 100
 FINISH_LINK_M = 0.10
 UNKNOWN_BEHIND_MAX_M2 = 100.0
 
-# "No usable goal" this many loops in a row counts as stuck.
+# "No usable goal" this many loops in a row counts as stuck, at the default
+# loop period.
 STUCK_NO_GOAL_CYCLES = 2
+DEFAULT_LOOP_PERIOD_SEC = 2.0
+
+
+def no_goal_cycles_for(loop_period):
+    """Loops of "no usable goal" before escaping, so the wait in seconds is
+    the same as STUCK_NO_GOAL_CYCLES loops at the default period."""
+    wait_sec = STUCK_NO_GOAL_CYCLES * DEFAULT_LOOP_PERIOD_SEC
+    return max(STUCK_NO_GOAL_CYCLES, math.ceil(wait_sec / loop_period - 1e-9))
+
 
 # object_detection publishes /people in this frame.
 PEOPLE_FRAME = 'odom'
