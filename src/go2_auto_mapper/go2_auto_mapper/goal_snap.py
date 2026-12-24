@@ -56,6 +56,15 @@ def snap_goal(data, width, height, robot, goal, wall_gap, radius):
                             (x0, y0))
 
 
+def is_free(data, width, height, cell):
+    """True when (x, y) `cell` is on the map and known free floor."""
+    x, y = cell
+    if not (0 <= x < width and 0 <= y < height):
+        return False
+    value = data[y * width + x]
+    return 0 <= value < OCCUPIED_THRESHOLD
+
+
 def _near_wall(walls, gap):
     """Cells within `gap` cells (Euclidean) of a wall cell."""
     near = walls.copy()

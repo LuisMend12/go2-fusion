@@ -1,4 +1,4 @@
-from go2_auto_mapper.goal_snap import snap_goal
+from go2_auto_mapper.goal_snap import is_free, snap_goal
 
 FREE, WALL, UNKNOWN = 0, 100, -1
 
@@ -76,3 +76,14 @@ def test_oak_on_unknown_cell_gives_none():
     put(data, 40, 4, 6, 9, 11, UNKNOWN)
 
     assert snap_goal(data, 40, 20, (5, 10), (30, 10), wall_gap=3, radius=5) is None
+
+
+def test_is_free_reads_known_free_floor_only():
+    data = room()
+    data[10 * 40 + 5] = UNKNOWN
+
+    assert is_free(data, 40, 20, (6, 10))
+    assert not is_free(data, 40, 20, (5, 10))   # unknown
+    assert not is_free(data, 40, 20, (0, 10))   # wall
+    assert not is_free(data, 40, 20, (40, 10))  # off the map
+    assert not is_free(data, 40, 20, (-1, 10))

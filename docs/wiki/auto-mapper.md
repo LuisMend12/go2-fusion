@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: cbded2534a45
+verified: ae8d60fd73ae
 ---
 
 # Auto mapper
@@ -86,6 +86,7 @@ frontier, change a threshold or send motion.
 | `goal_timeout_sec` | `60.0` | Seconds before a goal Nav2 has not finished is given up |
 | `goal_progress_timeout` | `0.0` (off) | Give a goal up sooner once Oak has moved less than 0.3 m (start to end, so turning on the spot does not count) in this many seconds. Simulator, seed 28: 10 s alone mapped -1.5 points against `blocked_timeout:=2.0` alone; with `scan_after_goal:=false` as well, +3.3 (95 % range -0.1 to +6.8), with more runs ending stuck. When a goal is given up with Oak not having moved at all (under 5 cm), Oak backs up before the next goal, because in the simulator 707 of 1034 such stalls were Nav2's controller unable to start from that spot and the next goals failed the same way (not yet measured in a batch) |
 | `goal_snap_radius` | `0.0` (off) | Before sending a frontier goal, move it to the nearest spot within this many meters that Oak can drive to: known floor joined to where Oak stands, at least `goal_snap_wall_gap` (default 0.2 m) from walls. A goal that is already reachable stays put; one with nothing reachable near it is sent as is. On the simulator's maps, about half the goals Nav2 refused had such a spot within 1.5 m (median 0.27 m away); whether that maps more floor is not yet measured |
+| `goal_snap_skip` | `false` | Only with `goal_snap_radius` on: a goal with nothing reachable near it is skipped instead of sent, and Oak avoids that spot for `failed_goal_cooldown_sec` like a failed goal, then picks another frontier on the next loop. When Oak itself stands off known floor, goals are sent as is, since from there every goal would look unreachable. In the simulator about 2 goals per run had nothing reachable near them; whether skipping them maps more floor is not yet measured |
 | `backup_distance` | `0.3` | Preferred unstuck distance in meters, clamped to 0.05-0.5 m; shorter 0.15 m and 0.08 m moves are tried only when needed |
 | `open_space_clearance` | `0.8` | Room (meters) on every side that counts as open space when stuck |
 | `stuck_failure_count` | `3` | Failed goals in a row that count as stuck |

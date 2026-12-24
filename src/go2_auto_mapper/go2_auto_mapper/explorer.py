@@ -94,7 +94,7 @@ from go2_auto_mapper.socialnav_follow import (
 from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
 from go2_auto_mapper.goal_progress import GoalProgress, is_pinned
-from go2_auto_mapper.goal_snap import snap_goal
+from go2_auto_mapper.goal_snap import is_free, snap_goal
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -256,6 +256,9 @@ class FrontierExplorer(Node):
         # walls, within goal_snap_radius meters. 0 is off.
         self.declare_parameter('goal_snap_radius', 0.0)
         self.declare_parameter('goal_snap_wall_gap', 0.2)
+        # With goal snap on: a goal with nothing reachable near it is skipped
+        # (avoided like a failed goal) instead of sent as is. Off by default.
+        self.declare_parameter('goal_snap_skip', False)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
@@ -490,6 +493,7 @@ class FrontierExplorer(Node):
         self.goal_snap_radius = float(self.get_parameter('goal_snap_radius').value)
         self.goal_snap_wall_gap = float(
             self.get_parameter('goal_snap_wall_gap').value)
+        self.goal_snap_skip = bool(self.get_parameter('goal_snap_skip').value)
 
         # Nav2's behavior server turns or backs the robot up, checking the
         # local costmap for collisions. One maneuver runs at a time.
@@ -3670,7 +3674,11 @@ class FrontierExplorer(Node):
             f'size={size}'
         )
 
-        x, y = self.snap_to_reachable(robot_x, robot_y, x, y)
+        goal = self.snap_to_reachable(robot_x, robot_y, x, y)
+        if goal is None:
+            # Skipped: the next tick picks another frontier.
+            return
+        x, y = goal
 
         if self.socialnav_mode == 'active':
             sent = self.start_socialnav_goal(x, y)
@@ -3684,18 +3692,30 @@ class FrontierExplorer(Node):
 
     def snap_to_reachable(self, robot_x, robot_y, x, y):
         """With goal_snap_radius set, move (x, y) to the nearest map cell Oak
-        can reach; unchanged when it already can, or nothing near it can."""
+        can reach; unchanged when it already can, or nothing near it can.
+        With goal_snap_skip also set, None when nothing near it can: the goal
+        is avoided like a failed one."""
         if self.goal_snap_radius <= 0 or self.map is None:
             return x, y
         resolution = self.map.info.resolution
+        width, height = self.map.info.width, self.map.info.height
         robot = tuple(int(v) for v in self.world_to_grid(robot_x, robot_y))
         goal = tuple(int(v) for v in self.world_to_grid(x, y))
         snapped = snap_goal(
-            self.map.data, self.map.info.width, self.map.info.height,
+            self.map.data, width, height,
             robot, goal,
             wall_gap=int(math.ceil(self.goal_snap_wall_gap / resolution)),
             radius=int(self.goal_snap_radius / resolution),
         )
+        # Off known floor, Oak's own cell makes every goal look unreachable:
+        # send as is then, or Oak would skip them all.
+        if snapped is None and self.goal_snap_skip and is_free(
+                self.map.data, width, height, robot):
+            self.failed_goals.append((x, y, time.monotonic()))
+            self.get_logger().info(
+                'Goal snap: nothing Oak can reach near this goal; skipping it '
+                f'for {self.failed_goal_cooldown_sec:.0f} s.')
+            return None
         if snapped is None:
             self.get_logger().info(
                 'Goal snap: nothing Oak can reach near this goal; sending it '
