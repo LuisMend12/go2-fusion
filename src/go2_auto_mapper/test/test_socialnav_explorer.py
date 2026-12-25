@@ -14,6 +14,7 @@ REAL_METHODS = (
     'finish_path_check', 'plan_socialnav_step', 'socialnav_obstacle_ahead', 'socialnav_yield',
     'socialnav_step_ok', 'start_socialnav_step',
     'socialnav_blocked', 'socialnav_reached', 'clear_socialnav', 'record_goal_failure',
+    'failed_from_trap_spot',
     'request_escape', 'tick_recovery',
 )
 
@@ -58,7 +59,8 @@ def explorer_stub(now=100.0):
         backup_pending=False, scan_pending=False, scan_after_goal=True,
         goal_frontier=None, frontier_to_verify=None, verify_not_before=None,
         current_goal=None, goal_is_escape=False, consecutive_failures=0,
-        stuck_failure_count=3, escape_pending=False, last_escape_time=None,
+        stuck_failure_count=3, trap_radius=0.0, goal_start=None, last_failed_start=None,
+        escape_pending=False, last_escape_time=None,
         escape_spot=None, use_spot_memory=False,
         pose=(0.0, 0.0, 0.0), path_ok=True, yield_to_people=True, zones=[],
         yield_since=None, yield_spent=False,

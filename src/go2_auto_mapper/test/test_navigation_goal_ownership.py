@@ -18,7 +18,7 @@ def make_node():
         goal_sent_time=100., goal_cancelled_for_scan=False, goal_is_escape=False,
         goal_frontier=None, scan_after_goal=False, scan_pending=False,
         orphans=[], recovery_fault=None, nav_client=object(),
-        goal_progress=GoalProgress(0.0),
+        goal_progress=GoalProgress(0.0), get_robot_position=lambda: None,
         _stop_for=lambda reason: messages.append(reason),
         _hold_stop=lambda: messages.append('holding stop'),
         get_logger=lambda: NS(info=messages.append, warn=messages.append, error=messages.append),

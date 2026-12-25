@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: f5319f8489e3
+verified: e6e161008fb0
 ---
 
 # Auto mapper
@@ -88,6 +88,7 @@ frontier, change a threshold or send motion.
 | `backup_distance` | `0.3` | Preferred unstuck distance in meters, clamped to 0.05-0.5 m; shorter 0.15 m and 0.08 m moves are tried only when needed |
 | `open_space_clearance` | `0.8` | Room (meters) on every side that counts as open space when stuck |
 | `stuck_failure_count` | `3` | Failed goals in a row that count as stuck |
+| `trap_radius` | `0.0` (off) | Count as stuck sooner: when a goal fails and Oak was within this many meters of where it stood when the last failed goal was sent, it heads for open space at once instead of waiting for `stuck_failure_count` failures. Failed open-space trips do not count. In 696 simulator runs, the quarter with the most stalls had 69 % of their unfinished goals sent from within 1.5 m of one spot, so Oak keeps trying from a place it cannot get out of; whether leaving sooner maps more floor is not yet measured |
 | `use_spot_memory` | `true` | When stuck, try the closest remembered open spot it scanned from before the nearest open space |
 | `spot_memory_size` | `10` | How many scanned open spots to remember |
 | `scan_on_start` | `true` | Turn a full circle before exploring |

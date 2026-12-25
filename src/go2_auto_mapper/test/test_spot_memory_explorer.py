@@ -18,7 +18,7 @@ SIZE = 100
 # The explorer methods these tests run for real; Nav2 and the map are faked.
 REAL_METHODS = (
     'start_escape', 'closest_remembered_spot', 'spot_still_open', 'request_escape',
-    'record_goal_failure',
+    'record_goal_failure', 'failed_from_trap_spot',
     'record_escape_interrupted', 'navigation_result_callback',
     '_is_current_navigation_goal', 'remember_scan_spot', 'cancel_for_obstacle',
     'handle_stalled_goal', '_goal_progress_stalled', '_exploration_loop_impl',
@@ -41,6 +41,7 @@ def explorer_stub(position=(5.0, 5.0), use_spot_memory=True, blacklisted=()):
         escape_spot=None, escape_skip_memory=False, escape_pending=False,
         last_escape_time=None, open_space_clearance=0.8, goal_is_escape=False,
         goal_frontier=None, consecutive_failures=0, stuck_failure_count=3,
+        trap_radius=0.0, goal_start=None, last_failed_start=None,
         latest_scan=None, scan_yaw=2.0 * math.pi, scan_age=0.1,
         scan_steps=1, scan_full_turn=True,
         goal_active=False, goal_sent_time=None, goal_timeout_sec=60.0,

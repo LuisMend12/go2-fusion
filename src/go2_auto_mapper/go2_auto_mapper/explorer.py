@@ -256,6 +256,10 @@ class FrontierExplorer(Node):
         # side, scan there, then carry on exploring.
         self.declare_parameter('open_space_clearance', 0.8)
         self.declare_parameter('stuck_failure_count', 3)
+        # Sooner: a failed goal sent from within trap_radius meters of where
+        # the last failed goal was sent from heads for open space at once,
+        # since more goals from that spot tend to fail too. 0 is off.
+        self.declare_parameter('trap_radius', 0.0)
         # Before that, go back to the last spot it finished a 360 degree scan
         # at with open_space_clearance of lidar room, if the map still shows
         # it open (spot_memory.py). Remembers the last spot_memory_size.
@@ -338,6 +342,7 @@ class FrontierExplorer(Node):
         self.stuck_failure_count = self.get_parameter(
             'stuck_failure_count'
         ).value
+        self.trap_radius = float(self.get_parameter('trap_radius').value)
         self.avoid_people = self.get_parameter('avoid_people').value
         self.yield_to_people = self.get_parameter('yield_to_people').value
         self.personal_space = self.get_parameter('personal_space').value
@@ -528,6 +533,10 @@ class FrontierExplorer(Node):
         # Getting unstuck (see request_escape / start_escape).
         self.consecutive_failures = 0
         self.no_goal_cycles = 0
+        # Where Oak stood when the current goal, and the last failed
+        # exploration goal, were sent (trap_radius).
+        self.goal_start = None
+        self.last_failed_start = None
         self.escape_pending = False
         self.goal_is_escape = False
         self.last_escape_time = None
@@ -1997,6 +2006,7 @@ class FrontierExplorer(Node):
         # Set by the caller for frontier goals once this returns True.
         self.goal_frontier = None
         self.current_goal = (x, y)
+        self.goal_start = self.get_robot_position()
         self.goal_sent_time = time.monotonic()
         self.goal_progress.reset()
         self.emit_event(
@@ -2119,12 +2129,32 @@ class FrontierExplorer(Node):
             )
             return
 
+        if self.failed_from_trap_spot():
+            self.consecutive_failures = 0
+            self.request_escape('second failed goal from the same spot')
+            return
+
         self.consecutive_failures += 1
         if self.consecutive_failures >= self.stuck_failure_count:
             self.consecutive_failures = 0
             self.request_escape(
                 f'{self.stuck_failure_count} goals failed in a row'
             )
+
+    def failed_from_trap_spot(self):
+        """With trap_radius set, tell whether this failed goal was sent from
+        near where the last failed exploration goal was sent from."""
+        start, last = self.goal_start, self.last_failed_start
+        # Used once: a goal not sent through send_goal (SocialNav) has none.
+        self.goal_start = None
+        self.last_failed_start = start
+        if self.trap_radius <= 0 or start is None or last is None:
+            return False
+        if math.hypot(start[0] - last[0], start[1] - last[1]) >= self.trap_radius:
+            return False
+        # Start counting afresh from wherever the escape leaves Oak.
+        self.last_failed_start = None
+        return True
 
     # ==========================================================
     # NAVIGATION RESULT
