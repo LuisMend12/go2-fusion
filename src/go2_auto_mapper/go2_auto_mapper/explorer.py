@@ -249,6 +249,9 @@ class FrontierExplorer(Node):
         # 0.3 m in that many seconds (goal_progress.py). 0 is off.
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
+        # A goal given up for no progress backs up first when Oak never moved
+        # on it; with this set, also when it moved a little. Off by default.
+        self.declare_parameter('backup_after_stall', False)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
@@ -480,6 +483,8 @@ class FrontierExplorer(Node):
         # Optionally give up sooner on a goal Oak has stopped making progress on.
         self.goal_progress = GoalProgress(
             self.get_parameter('goal_progress_timeout').value)
+        self.backup_after_stall = bool(
+            self.get_parameter('backup_after_stall').value)
 
         # Nav2's behavior server turns or backs the robot up, checking the
         # local costmap for collisions. One maneuver runs at a time.
@@ -3458,6 +3463,14 @@ class FrontierExplorer(Node):
                 # on the mapper's own input first (a turn if no move fits).
                 self.get_logger().warn(
                     'Oak has not moved at all on this goal; backing up '
+                    'before the next one.'
+                )
+                self.backup_pending = True
+            elif self.backup_after_stall:
+                # Oak crept but got nowhere: back up too, so the next goal
+                # starts from a little farther off what held it back.
+                self.get_logger().warn(
+                    f'Oak moved only {moved:.2f} m on this goal; backing up '
                     'before the next one.'
                 )
                 self.backup_pending = True
