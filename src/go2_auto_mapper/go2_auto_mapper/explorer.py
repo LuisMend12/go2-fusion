@@ -250,6 +250,12 @@ class FrontierExplorer(Node):
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
 
+        # Before sending a goal, ask Nav2's planner for a path to it. The
+        # planner may stop up to 3 m short (its tolerance), so a path that
+        # ends more than path_check_gap meters from the goal means Oak cannot
+        # get there: skip that goal for a while instead. 0 is off.
+        self.declare_parameter('path_check_gap', 0.0)
+
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
         # nearest spot with open_space_clearance meters of room on every
@@ -480,6 +486,9 @@ class FrontierExplorer(Node):
         # Optionally give up sooner on a goal Oak has stopped making progress on.
         self.goal_progress = GoalProgress(
             self.get_parameter('goal_progress_timeout').value)
+        self.path_check_gap = float(self.get_parameter('path_check_gap').value)
+        # The goal waiting on its path check, as a dict (see start_goal_path_check).
+        self.goal_path_check = None
 
         # Nav2's behavior server turns or backs the robot up, checking the
         # local costmap for collisions. One maneuver runs at a time.
@@ -1545,6 +1554,73 @@ class FrontierExplorer(Node):
         if not scan_covers_move(self.latest_scan, *move):
             return 'scan'
         return ''
+
+    def start_goal_path_check(self, selected):
+        """
+        Ask Nav2's planner for a path to the chosen goal before sending it.
+
+        True when a check started (the loop waits for it); False when
+        path_check_gap is off or the planner is not up, so the goal goes now.
+        """
+        if self.path_check_gap <= 0 or not self.path_client.server_is_ready():
+            return False
+        check = {'goal': selected, 'started': time.monotonic(), 'gap': None}
+        self.goal_path_check = check
+        x, y = selected[1], selected[2]
+        request = ComputePathToPose.Goal()
+        request.goal = self.make_goal_pose(x, y)
+        request.use_start = False
+
+        def on_result(future):
+            try:
+                answer = future.result()
+                poses = answer.result.path.poses
+            except Exception:
+                check['gap'] = math.inf
+                return
+            if answer.status != 4 or not poses:
+                check['gap'] = math.inf
+                return
+            end = poses[-1].pose.position
+            check['gap'] = math.hypot(end.x - x, end.y - y)
+
+        def on_response(future):
+            try:
+                handle = future.result()
+            except Exception:
+                check['gap'] = math.inf
+                return
+            if not handle.accepted:
+                check['gap'] = math.inf
+                return
+            handle.get_result_async().add_done_callback(on_result)
+
+        self.path_client.send_goal_async(request).add_done_callback(on_response)
+        return True
+
+    def finish_goal_path_check(self, robot_x, robot_y):
+        """Send the checked goal, skip it, or keep waiting for the planner."""
+        check = self.goal_path_check
+        waited = time.monotonic() - check['started']
+        gap = check['gap']
+        if gap is None and waited < PATH_CHECK_TIMEOUT_SEC:
+            return
+        self.goal_path_check = None
+        if waited > PATH_CHECK_MAX_AGE_SEC:
+            return  # Something else ran meanwhile; pick again from the new map.
+        _, x, y, _, _ = check['goal']
+        if gap is None:
+            self.get_logger().warn(
+                f'Path check: no answer from the planner in {PATH_CHECK_TIMEOUT_SEC:.0f} s; '
+                'sending the goal anyway.')
+        elif gap > self.path_check_gap:
+            self.failed_goals.append((x, y, time.monotonic()))
+            reach = 'no path' if math.isinf(gap) else f'its path ends {gap:.2f} m short'
+            self.get_logger().info(
+                f'Path check: {reach} of goal x={x:.2f}, y={y:.2f}; skipping it for '
+                f'{self.failed_goal_cooldown_sec:.0f} s.')
+            return
+        self.dispatch_goal(robot_x, robot_y, check['goal'])
 
     def request_path_check(self, x, y):
         """
@@ -3579,6 +3655,10 @@ class FrontierExplorer(Node):
 
         robot_x, robot_y = robot_position
 
+        if self.goal_path_check is not None:
+            self.finish_goal_path_check(robot_x, robot_y)
+            return
+
         frontiers = self.find_frontiers()
 
         # A goal was reached: once its scan is done and SLAM has had time to
@@ -3660,6 +3740,13 @@ class FrontierExplorer(Node):
             f'size={size}'
         )
 
+        if self.socialnav_mode != 'active' and self.start_goal_path_check(selected):
+            return
+        self.dispatch_goal(robot_x, robot_y, selected)
+
+    def dispatch_goal(self, robot_x, robot_y, selected):
+        """Send the chosen goal to Nav2 (or SocialNav) and note it."""
+        score, x, y, size, frontier = selected
         if self.socialnav_mode == 'active':
             sent = self.start_socialnav_goal(x, y)
         else:
@@ -3844,6 +3931,12 @@ DEAD_FRONTIER_OVERLAP = 0.5
 # Wait after the scan at a goal before judging whether the target frontier
 # shrank: SLAM publishes /map every 1 s (map_update_interval).
 MAP_SETTLE_SEC = 1.5
+
+# Path check before a goal (path_check_gap): how long to wait for the planner
+# before sending the goal anyway, and how old a check may be when the loop
+# gets back to it (a back-up or scan in between makes it stale).
+PATH_CHECK_TIMEOUT_SEC = 3.0
+PATH_CHECK_MAX_AGE_SEC = 10.0
 
 # How often watch_ahead looks at the local costmap while driving.
 WATCH_PERIOD_SEC = 0.25
