@@ -115,3 +115,14 @@ def test_gap_is_measured_from_the_end_of_the_path():
     node = node_with(planner((2.0 + 0.3, 2.0 + 0.4)))
     FrontierExplorer.start_goal_path_check(node, GOAL)
     assert math.isclose(node.goal_path_check['gap'], 0.5)
+
+
+def test_the_real_node_sends_goals_with_the_check_on_and_socialnav_off():
+    # The corridor's planner never answers, so each goal waits out the timeout and goes.
+    from oak_corridor import Sim
+    sim = Sim()
+    sim.node.path_check_gap = 0.5
+    sim.run(60.0)
+    assert sim.nav_goals
+    assert not any('Exploration loop error' in msg for _, msg in sim.node.log)
+    assert any('Path check: no answer' in msg for _, msg in sim.node.log)

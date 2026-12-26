@@ -494,6 +494,9 @@ class FrontierExplorer(Node):
         # local costmap for collisions. One maneuver runs at a time.
         self.spin_client = ActionClient(self, Spin, '/spin')
         self.backup_client = ActionClient(self, BackUp, '/backup')
+        # Nav2's planner, asked for a path without moving: the path check
+        # before a goal and SocialNav's check both use it.
+        self.path_client = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
         self.scan_pending = self.get_parameter('scan_on_start').value
         self.backup_pending = False
         self.last_backup_time = None
@@ -1305,7 +1308,6 @@ class FrontierExplorer(Node):
         self.socialnav_speed = float(self.get_parameter('socialnav_speed').value)
         self.socialnav_history = History()
         self.socialnav_client = SocialNavClient(url, encode_jpeg)
-        self.path_client = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
         self.socialnav_camera_sub = self.create_subscription(
             Image, '/camera/image_raw', self.socialnav_camera_callback,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
