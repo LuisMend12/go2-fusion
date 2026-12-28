@@ -51,7 +51,9 @@ import tf2_ros
 from tf2_ros import TransformException
 
 from go2_auto_mapper.obstacle_sensing import (
+    INSCRIBED_COST,
     angle_difference,
+    cost_at,
     free_distance_ahead,
     straight_line_clear,
 )
@@ -257,6 +259,11 @@ class FrontierExplorer(Node):
         # 0.3 m in that many seconds (goal_progress.py). 0 is off.
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
+        # Back out before a goal when Oak stands so close to a wall that the
+        # local costmap marks its own spot inscribed or lethal: Nav2's planner
+        # refuses to start a path there, and the goal would stall where Oak
+        # stands. Not twice from the same spot. False is off.
+        self.declare_parameter('backout_first', False)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
@@ -491,6 +498,9 @@ class FrontierExplorer(Node):
         # Optionally give up sooner on a goal Oak has stopped making progress on.
         self.goal_progress = GoalProgress(
             self.get_parameter('goal_progress_timeout').value)
+        self.backout_first = bool(self.get_parameter('backout_first').value)
+        # Map-frame spot of the last back-out before a goal (backout_first).
+        self.last_backout_spot = None
 
         # Nav2's behavior server turns or backs the robot up, checking the
         # local costmap for collisions. One maneuver runs at a time.
@@ -3696,6 +3706,8 @@ class FrontierExplorer(Node):
             f'size={size}'
         )
 
+        if self.backout_first and self.back_out_before_goal(robot_x, robot_y):
+            return
         if self.socialnav_mode == 'active':
             sent = self.start_socialnav_goal(x, y)
         else:
@@ -3705,6 +3717,39 @@ class FrontierExplorer(Node):
             keys = self.frontier_keys(frontier)
             self.goal_frontier = (keys, len(keys))
             self.log_goal_sent(robot_x, robot_y, x, y, size, score)
+
+    def back_out_before_goal(self, robot_x, robot_y):
+        """
+        Queue a back-up instead of a goal when Oak's own spot is too close to a wall.
+
+        True when it did: the next tick backs up (with the usual safety
+        checks) and the goal is picked again from the new spot. Not twice
+        from the same spot, and not right after another back-up, so a spot
+        that backing up cannot fix still gets its goal sent.
+        """
+        view = self.local_view()
+        if view is None:
+            return False
+        grid, x, y, _, _ = view
+        cost = cost_at(grid, x, y)
+        if cost is None or cost < INSCRIBED_COST:
+            return False
+        if self.last_backout_spot is not None and math.hypot(
+            robot_x - self.last_backout_spot[0], robot_y - self.last_backout_spot[1]
+        ) < BACKOUT_SAME_SPOT_M:
+            return False
+        if (
+            self.last_backup_time is not None
+            and time.monotonic() - self.last_backup_time < BACKUP_RETRY_SEC
+        ):
+            return False
+        self.last_backout_spot = (robot_x, robot_y)
+        self.backup_pending = True
+        self.get_logger().warn(
+            'Oak stands too close to a wall for Nav2 to plan from here '
+            f'(costmap {cost}); backing out before the next goal.'
+        )
+        return True
 
     def score_with_line(self, pool, revealed):
         """
@@ -3900,6 +3945,10 @@ BACKUP_TIME_ALLOWANCE_SEC = 10.0
 # Least time between automatic back-ups when idle, so a robot boxed in front
 # and behind doesn't retry (and get refused by Nav2) every quarter second.
 BACKUP_RETRY_SEC = 5.0
+
+# backout_first: Oak within this distance of its last back-out before a goal
+# counts as the same spot, where backing out again would not help.
+BACKOUT_SAME_SPOT_M = 0.3
 
 # Turning in place when no translation is safe (_try_recovery_turn): the
 # maneuver's name, Nav2's time limit for it, the least time between two

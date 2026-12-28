@@ -11,6 +11,9 @@ import math
 # nav_msgs/OccupancyGrid form of a Nav2 costmap: 100 is a lethal cell (an
 # obstacle itself), 99 inscribed, 1-98 inflation, -1 unknown.
 LETHAL_COST = 100
+# A cell the robot's center may not be in: Nav2's planner will not start a
+# path there ("Starting point in lethal space").
+INSCRIBED_COST = 99
 
 # The robot's outline (nav2_params.yaml footprint): the nose is 0.36 m ahead
 # of base_link and the body 0.4 m wide. The margin keeps the checked strip a
