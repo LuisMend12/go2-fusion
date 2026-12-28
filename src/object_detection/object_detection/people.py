@@ -33,31 +33,52 @@ SHOW_AGE_SEC = 1.0
 MIN_WALK_SPEED_MPS = 0.2
 # Velocity needs positions spread over at least this much time.
 MIN_VELOCITY_SPAN_SEC = 0.5
+# Keep a little history so a brief noisy frame does not erase a group's label.
+GROUP_MEMORY_SEC = 2.0
+# Exponential moving average weight for each new measured position.
+POSITION_SMOOTHING = 0.35
 
 Person = namedtuple('Person', 'id x y vx vy path group')
 
 
 class Track:
 
-    def __init__(self, track_id, t, x, y):
+    def __init__(self, track_id, t, x, y, smoothing=POSITION_SMOOTHING):
         self.id = track_id
+        self.smoothing = smoothing
         # Room for the observation window at the detector's full rate.
         self.history = deque(maxlen=64)
         self.history.append((t, x, y))
+        self.measurements = deque(maxlen=64)
+        self.measurements.append((t, x, y))
 
     @property
     def last(self):
         return self.history[-1]
 
+    def add_position(self, t, x, y):
+        """Append a smoothed position to this track's history."""
+        _, old_x, old_y = self.last
+        weight = self.smoothing
+        self.history.append((t, old_x + weight * (x - old_x),
+                             old_y + weight * (y - old_y)))
+        self.measurements.append((t, x, y))
+
 
 class PeopleTracker:
     """Gives each person a steady ID while they move, from rough positions."""
 
-    def __init__(self, match_radius=MATCH_RADIUS_M, max_age=TRACK_MAX_AGE_SEC):
+    def __init__(self, match_radius=MATCH_RADIUS_M, max_age=TRACK_MAX_AGE_SEC,
+                 position_smoothing=POSITION_SMOOTHING):
         self.match_radius = match_radius
         self.max_age = max_age
+        self.position_smoothing = position_smoothing
         self.tracks = {}
         self.next_id = 1
+        self.group_memory_sec = GROUP_MEMORY_SEC
+        self.group_members = {}
+        self.person_group_memory = {}
+        self.next_group_id = 0
 
     def update(self, points, now):
         """
@@ -79,10 +100,11 @@ class PeopleTracker:
                 continue
             used_tracks.add(track_id)
             used_points.add(i)
-            self.tracks[track_id].history.append((now, *points[i]))
+            self.tracks[track_id].add_position(now, *points[i])
         for i, (x, y) in enumerate(points):
             if i not in used_points:
-                self.tracks[self.next_id] = Track(self.next_id, now, x, y)
+                self.tracks[self.next_id] = Track(
+                    self.next_id, now, x, y, self.position_smoothing)
                 self.next_id += 1
         for track_id in [k for k, t in self.tracks.items() if now - t.last[0] > self.max_age]:
             del self.tracks[track_id]
@@ -96,14 +118,75 @@ class PeopleTracker:
         alone).
         """
         current = [t for t in self.tracks.values() if now - t.last[0] <= SHOW_AGE_SEC]
-        labels = find_groups([t.last[1:] for t in current], eps, min_people)
+        raw_labels = find_groups([t.last[1:] for t in current], eps, min_people)
+        labels = self._persistent_group_labels(current, raw_labels, now)
         people = []
         for track, group in zip(current, labels):
             _, x, y = track.last
-            vx, vy = velocity(track.history, obs_len * obs_interval)
+            vx, vy = velocity(track.measurements, obs_len * obs_interval)
             path = forecast(x, y, vx, vy, pred_len, obs_interval)
             people.append(Person(track.id, x, y, vx, vy, path, group))
         return people
+
+    def _persistent_group_labels(self, current, raw_labels, now):
+        """Keep group numbers stable while the same tracked people remain nearby."""
+        clusters = {}
+        for track, label in zip(current, raw_labels):
+            if label is not None:
+                clusters.setdefault(label, set()).add(track.id)
+
+        recent = {
+            group_id: (members, seen)
+            for group_id, (members, seen) in self.group_members.items()
+            if now - seen <= self.group_memory_sec
+        }
+        # Match clusters by shared person IDs. Greedy one-to-one matching keeps
+        # labels through small position changes without allowing split groups
+        # to claim the same old label.
+        candidates = sorted(
+            (len(members & old_members), group_id, raw_id)
+            for raw_id, members in clusters.items()
+            for group_id, (old_members, _) in recent.items()
+            if members & old_members
+        )
+        raw_to_stable = {}
+        used_groups = set()
+        for overlap, group_id, raw_id in reversed(candidates):
+            if raw_id not in raw_to_stable and group_id not in used_groups:
+                raw_to_stable[raw_id] = group_id
+                used_groups.add(group_id)
+        for raw_id in clusters:
+            if raw_id not in raw_to_stable:
+                raw_to_stable[raw_id] = self.next_group_id
+                self.next_group_id += 1
+
+        self.group_members = {
+            group_id: value for group_id, value in recent.items()
+            if group_id not in used_groups
+        }
+        self.group_members.update({
+            group_id: (clusters[raw_id], now)
+            for raw_id, group_id in raw_to_stable.items()
+        })
+        labels = []
+        for track, raw_id in zip(current, raw_labels):
+            if raw_id is not None:
+                group_id = raw_to_stable[raw_id]
+                self.person_group_memory[track.id] = (group_id, now)
+                labels.append(group_id)
+                continue
+            previous = self.person_group_memory.get(track.id)
+            if previous is not None and now - previous[1] <= self.group_memory_sec:
+                labels.append(previous[0])
+            else:
+                self.person_group_memory.pop(track.id, None)
+                labels.append(None)
+        active_ids = {track.id for track in current}
+        self.person_group_memory = {
+            person_id: value for person_id, value in self.person_group_memory.items()
+            if person_id in active_ids or now - value[1] <= self.group_memory_sec
+        }
+        return labels
 
 
 def velocity(history, window_sec):

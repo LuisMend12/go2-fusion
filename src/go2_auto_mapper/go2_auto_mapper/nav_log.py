@@ -82,12 +82,12 @@ class NavLog:
 
     def decision(self, robot, candidates, map_pick, vlm_pick, mode, grid):
         """
-        Record one VLM ranking: every candidate, the map's pick and the VLM's pick.
+        Record one model decision: every candidate, the map pick and model pick.
 
-        candidates is a list of dicts (x, y, map_score, vlm_score, distance_m). grid is
-        (resolution, origin_x, origin_y, width, height, data), the map at this moment, saved
-        beside the log so a scorer can tell which cells were still unknown. Written in shadow
-        mode too, so each choice can be scored later against what either pick would show.
+        Candidate records have x, y, map_score, distance_m, model_selected, and an optional
+        vlm_score for older numeric-ranking replies. grid is the map at this moment, saved beside
+        the log so a scorer can tell which cells were still unknown. Written in shadow mode too,
+        so each choice can be scored later against what either pick would show.
         """
         if self.folder is None:
             return

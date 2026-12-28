@@ -72,8 +72,10 @@ there, so YOLO stays off it.)
    now" with the latest TF, so it stays right while the robot moves.
 7. People (`track_people`, ideas from [SocialNav](https://github.com/ram95d/SocialNav)) are
    moved into `odom` with TF, using the same camera position as the objects, and tracked with
-   steady IDs. A straight-line forecast 4.8 s ahead and groups of people within 1.5 m of each
-   other go out as JSON on `/people` and as RViz markers on `/people/markers`. Logic in
+   steady IDs. Their positions are smoothed over time to reduce box-height distance jitter.
+   A straight-line forecast 4.8 s ahead and groups of people within 1.5 m of each other go out
+   as JSON on `/people` and as RViz markers on `/people/markers`. Group numbers stay stable
+   for a short gap if the same people are briefly split by noisy positions. Logic in
    `object_detection/people.py`.
 
 Which frame the memory uses: `fixed_frame` (`map`) when SLAM or localization publishes it,
