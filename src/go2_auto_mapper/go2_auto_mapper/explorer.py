@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from array import array
 import ctypes
 import enum
 import math
@@ -7,6 +8,7 @@ import os
 import random
 import signal
 import time
+from types import SimpleNamespace
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -17,6 +19,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.signals import SignalHandlerOptions
 
 from action_msgs.srv import CancelGoal
+from map_msgs.msg import OccupancyGridUpdate
 from nav_msgs.msg import OccupancyGrid
 from std_srvs.srv import Trigger
 from geometry_msgs.msg import PoseStamped, Twist
@@ -51,9 +54,8 @@ import tf2_ros
 from tf2_ros import TransformException
 
 from go2_auto_mapper.obstacle_sensing import (
-    INSCRIBED_COST,
     angle_difference,
-    cost_at,
+    body_blocked,
     free_distance_ahead,
     straight_line_clear,
 )
@@ -259,10 +261,10 @@ class FrontierExplorer(Node):
         # 0.3 m in that many seconds (goal_progress.py). 0 is off.
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
-        # Back out before a goal when Oak stands so close to a wall that the
-        # local costmap marks its own spot inscribed or lethal: Nav2's planner
-        # refuses to start a path there, and the goal would stall where Oak
-        # stands. Not twice from the same spot. False is off.
+        # Back out before a goal when Oak's body touches a wall on Nav2's
+        # global costmap: its planner refuses to start a path there ("Starting
+        # point in lethal space"), and the goal would stall where Oak stands.
+        # Not twice from the same spot. False is off.
         self.declare_parameter('backout_first', False)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
@@ -431,6 +433,18 @@ class FrontierExplorer(Node):
             self.local_costmap_callback,
             map_qos
         )
+
+        # Nav2's global costmap (map frame), what its planner plans on, for
+        # backout_first. Nav2 sends the whole grid now and then and patches
+        # on /global_costmap/costmap_updates in between.
+        self.global_costmap = None
+        if self.get_parameter('backout_first').value:
+            self.global_costmap_sub = self.create_subscription(
+                OccupancyGrid, '/global_costmap/costmap',
+                self.global_costmap_callback, map_qos)
+            self.global_costmap_update_sub = self.create_subscription(
+                OccupancyGridUpdate, '/global_costmap/costmap_updates',
+                self.global_costmap_update_callback, map_qos)
 
         # (people, monotonic receipt time), from object_detection.
         self.people = ([], None)
@@ -660,6 +674,29 @@ class FrontierExplorer(Node):
                 return
             self.local_costmap = msg
             self.observe('costmap', msg)
+
+    def global_costmap_callback(self, msg):
+        info = msg.info
+        if not info.width or not info.height or len(msg.data) < info.width * info.height:
+            return
+        if self.global_costmap is None:
+            self.get_logger().info(
+                f'backout_first: watching the global costmap ({msg.header.frame_id} frame).')
+        self.global_costmap = SimpleNamespace(
+            info=info, data=array('b', msg.data), frame=msg.header.frame_id)
+
+    def global_costmap_update_callback(self, msg):
+        """Copy a patch of the global costmap into the grid kept from it."""
+        grid = self.global_costmap
+        if grid is None:
+            return
+        width = grid.info.width
+        if msg.x + msg.width > width or msg.y + msg.height > grid.info.height:
+            return
+        for row in range(msg.height):
+            start = (msg.y + row) * width + msg.x
+            grid.data[start:start + msg.width] = array(
+                'b', msg.data[row * msg.width:(row + 1) * msg.width])
 
     # ==========================================================
     # GET ROBOT POSITION
@@ -3720,19 +3757,20 @@ class FrontierExplorer(Node):
 
     def back_out_before_goal(self, robot_x, robot_y):
         """
-        Queue a back-up instead of a goal when Oak's own spot is too close to a wall.
+        Queue a back-up instead of a goal when Oak's body touches a wall.
 
+        Checked as Nav2's planner checks its start: the body outline at
+        Oak's heading on the global costmap (obstacle_sensing.body_blocked).
         True when it did: the next tick backs up (with the usual safety
         checks) and the goal is picked again from the new spot. Not twice
         from the same spot, and not right after another back-up, so a spot
         that backing up cannot fix still gets its goal sent.
         """
-        view = self.local_view()
-        if view is None:
+        grid = self.global_costmap
+        if grid is None:
             return False
-        grid, x, y, _, _ = view
-        cost = cost_at(grid, x, y)
-        if cost is None or cost < INSCRIBED_COST:
+        pose = self.get_robot_pose(grid.frame)
+        if pose is None or not body_blocked(grid, *pose):
             return False
         if self.last_backout_spot is not None and math.hypot(
             robot_x - self.last_backout_spot[0], robot_y - self.last_backout_spot[1]
@@ -3746,8 +3784,8 @@ class FrontierExplorer(Node):
         self.last_backout_spot = (robot_x, robot_y)
         self.backup_pending = True
         self.get_logger().warn(
-            'Oak stands too close to a wall for Nav2 to plan from here '
-            f'(costmap {cost}); backing out before the next goal.'
+            "Oak's body touches a wall on the global costmap, where Nav2 will "
+            'not start a path; backing out before the next goal.'
         )
         return True
 

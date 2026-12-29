@@ -102,6 +102,8 @@ def _install():
     module('action_msgs.srv', CancelGoal=any_type)
     module('nav_msgs')
     module('nav_msgs.msg', OccupancyGrid=any_type)
+    module('map_msgs')
+    module('map_msgs.msg', OccupancyGridUpdate=any_type)
     module('std_srvs')
     module('std_srvs.srv', Trigger=any_type)
     module('geometry_msgs')
@@ -125,7 +127,7 @@ def _install():
     module('cv_bridge', CvBridge=any_type)
 
 
-STUBBED = ('rclpy', 'rcl_interfaces', 'action_msgs', 'nav_msgs', 'std_srvs',
+STUBBED = ('rclpy', 'rcl_interfaces', 'action_msgs', 'nav_msgs', 'map_msgs', 'std_srvs',
            'geometry_msgs', 'sensor_msgs', 'std_msgs', 'go2_interfaces',
            'builtin_interfaces', 'nav2_msgs', 'tf2_ros', 'cv_bridge')
 

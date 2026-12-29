@@ -11,8 +11,7 @@ import math
 # nav_msgs/OccupancyGrid form of a Nav2 costmap: 100 is a lethal cell (an
 # obstacle itself), 99 inscribed, 1-98 inflation, -1 unknown.
 LETHAL_COST = 100
-# A cell the robot's center may not be in: Nav2's planner will not start a
-# path there ("Starting point in lethal space").
+# Inscribed: the robot's center there means its body overlaps a wall.
 INSCRIBED_COST = 99
 
 # The robot's outline (nav2_params.yaml footprint): the nose is 0.36 m ahead
@@ -21,6 +20,8 @@ INSCRIBED_COST = 99
 ROBOT_FRONT_M = 0.36
 ROBOT_HALF_WIDTH_M = 0.2
 SIDE_MARGIN_M = 0.05
+# The tail is 0.45 m behind base_link (the same footprint).
+ROBOT_REAR_M = 0.45
 
 
 def cost_at(grid, x, y):
@@ -31,6 +32,36 @@ def cost_at(grid, x, y):
     if not (0 <= gx < info.width and 0 <= gy < info.height):
         return None
     return grid.data[gy * info.width + gx]
+
+
+def footprint_corners(x, y, yaw):
+    """Return the body's four corners in the grid's frame at pose (x, y, yaw)."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    body = ((ROBOT_FRONT_M, ROBOT_HALF_WIDTH_M), (ROBOT_FRONT_M, -ROBOT_HALF_WIDTH_M),
+            (-ROBOT_REAR_M, -ROBOT_HALF_WIDTH_M), (-ROBOT_REAR_M, ROBOT_HALF_WIDTH_M))
+    return [(x + c * bx - s * by, y + s * bx + c * by) for bx, by in body]
+
+
+def body_blocked(grid, x, y, yaw):
+    """
+    Tell whether Nav2's planner would say this pose is in lethal space.
+
+    The rule of Nav2's Smac planner for a footprint: the center cell is
+    inscribed or lethal, or a cell on the body's outline is lethal. A cell
+    off the grid counts as lethal, as in Nav2. `grid` is what cost_at takes.
+    """
+    center = cost_at(grid, x, y)
+    if center is None or center >= INSCRIBED_COST:
+        return True
+    corners = footprint_corners(x, y, yaw)
+    step = grid.info.resolution / 2.0
+    for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
+        n = max(1, int(math.ceil(math.hypot(bx - ax, by - ay) / step)))
+        for i in range(n + 1):
+            cost = cost_at(grid, ax + (bx - ax) * i / n, ay + (by - ay) * i / n)
+            if cost is None or cost >= LETHAL_COST:
+                return True
+    return False
 
 
 def first_obstacle_along(grid, x, y, heading, start, length,
