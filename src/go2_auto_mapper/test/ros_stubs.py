@@ -99,6 +99,7 @@ def _install():
     module('rcl_interfaces')
     module('rcl_interfaces.msg', ParameterDescriptor=any_type)
     module('action_msgs')
+    module('action_msgs.msg', GoalStatus=Auto(STATUS_SUCCEEDED=4))
     module('action_msgs.srv', CancelGoal=any_type)
     module('nav_msgs')
     module('nav_msgs.msg', OccupancyGrid=any_type)

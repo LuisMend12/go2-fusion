@@ -16,6 +16,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.signals import SignalHandlerOptions
 
+from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
 from nav_msgs.msg import OccupancyGrid
 from std_srvs.srv import Trigger
@@ -98,6 +99,7 @@ from go2_auto_mapper.socialnav_follow import (
 from go2_auto_mapper.direction_log import direction_record, pick_goal
 from go2_auto_mapper.direction_scorer import learned_pool, parse_weights
 from go2_auto_mapper.goal_progress import GoalProgress, is_pinned
+from go2_auto_mapper.next_best import GoalDecision
 from go2_auto_mapper.scan_steps import ScanPlan
 from go2_auto_mapper.scene_ranking import (
     SceneRanker,
@@ -257,6 +259,12 @@ class FrontierExplorer(Node):
         # 0.3 m in that many seconds (goal_progress.py). 0 is off.
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
+
+        # Before sending a goal, ask Nav2's planner for a path to it. If the
+        # planner finds no path at all, choose again without that goal, up
+        # to next_best_goals goals; if none has a path, send the first one
+        # anyway (Nav2 often finds a path later, as SLAM sees more). 0 is off.
+        self.declare_parameter('next_best_goals', 0)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
@@ -496,6 +504,12 @@ class FrontierExplorer(Node):
         # local costmap for collisions. One maneuver runs at a time.
         self.spin_client = ActionClient(self, Spin, '/spin')
         self.backup_client = ActionClient(self, BackUp, '/backup')
+        # Nav2's planner, asked for a path without moving: next_best_goals
+        # and SocialNav's check both use it.
+        self.path_client = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
+        self.next_best_goals = int(self.get_parameter('next_best_goals').value)
+        # The goal choice waiting on the planner (next_best.GoalDecision).
+        self.goal_decision = None
         self.scan_pending = self.get_parameter('scan_on_start').value
         self.backup_pending = False
         self.last_backup_time = None
@@ -862,7 +876,9 @@ class FrontierExplorer(Node):
             if math.hypot(x - fx, y - fy) < self.failed_goal_radius:
                 return True
 
-        return False
+        # Goals the planner just found no path to, for this choice only.
+        decision = self.goal_decision
+        return decision is not None and decision.excludes(x, y, self.failed_goal_radius)
 
     def choose_frontier(self, frontiers, robot_x, robot_y):
 
@@ -1308,7 +1324,6 @@ class FrontierExplorer(Node):
         self.socialnav_speed = float(self.get_parameter('socialnav_speed').value)
         self.socialnav_history = History()
         self.socialnav_client = SocialNavClient(url, encode_jpeg)
-        self.path_client = ActionClient(self, ComputePathToPose, '/compute_path_to_pose')
         self.socialnav_camera_sub = self.create_subscription(
             Image, '/camera/image_raw', self.socialnav_camera_callback,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -1557,6 +1572,118 @@ class FrontierExplorer(Node):
         if not scan_covers_move(self.latest_scan, *move):
             return 'scan'
         return ''
+
+    def start_goal_decision(self, robot_x, robot_y, selected):
+        """
+        Ask Nav2's planner for a path to the chosen goal before sending it.
+
+        True when the question went out: the goal leaves from the planner's
+        answer (on_path_answer), not from the next loop tick. False when
+        next_best_goals is off, SocialNav drives, or the planner is not up.
+        """
+        if (
+            self.next_best_goals <= 0
+            or self.socialnav_mode == 'active'
+            or not self.path_client.server_is_ready()
+        ):
+            return False
+        self.goal_decision = GoalDecision(
+            selected, (robot_x, robot_y), time.monotonic(), self.next_best_goals)
+        self.ask_planner(self.goal_decision)
+        return True
+
+    def ask_planner(self, decision):
+        """Send the planner the goal decision is checking; the answer goes to on_path_answer."""
+        _, x, y, _, _ = decision.current
+        request = ComputePathToPose.Goal()
+        request.goal = self.make_goal_pose(x, y)
+        request.use_start = False
+
+        def on_result(future):
+            try:
+                answer = future.result()
+                found = (answer.status == GoalStatus.STATUS_SUCCEEDED
+                         and len(answer.result.path.poses) > 0)
+            except Exception:
+                found = None
+            self.on_path_answer(decision, found)
+
+        def on_response(future):
+            try:
+                handle = future.result()
+            except Exception:
+                self.on_path_answer(decision, None)
+                return
+            if not handle.accepted:
+                self.on_path_answer(decision, None)
+                return
+            handle.get_result_async().add_done_callback(on_result)
+
+        self.path_client.send_goal_async(request).add_done_callback(on_response)
+
+    def on_path_answer(self, decision, found):
+        """
+        Send the checked goal, or choose again without it.
+
+        found is True (a path), False (the planner found none) or None (no
+        usable answer: send the goal, as without the check).
+        """
+        if decision is not self.goal_decision:
+            return  # Timed out or dropped; this answer is stale.
+        if not self.can_dispatch_now():
+            self.goal_decision = None
+            return
+        if found is not False:
+            self.finish_goal_decision(decision.current)
+            return
+        decision.mark_no_path()
+        _, x, y, _, _ = decision.current
+        if not decision.can_try_another():
+            self.get_logger().info(
+                f'Next-best goal: no path to any of {len(decision.no_path)} goals; '
+                'sending the first anyway.')
+            self.finish_goal_decision(decision.first)
+            return
+        robot_x, robot_y = decision.robot
+        candidate = self.choose_frontier(self.find_frontiers(), robot_x, robot_y)
+        if candidate is None or candidate is WAITING_FOR_VLM:
+            self.get_logger().info(
+                f'Next-best goal: no path to x={x:.2f}, y={y:.2f} and no other goal; '
+                'sending the first anyway.')
+            self.finish_goal_decision(decision.first)
+            return
+        _, nx, ny, _, _ = candidate
+        self.get_logger().info(
+            f'Next-best goal: no path to x={x:.2f}, y={y:.2f}; checking '
+            f'x={nx:.2f}, y={ny:.2f} ({len(decision.no_path) + 1} of {decision.max_goals}).')
+        decision.try_next(candidate, time.monotonic())
+        self.ask_planner(decision)
+
+    def wait_for_path_answer(self):
+        """Send the waiting goal if the planner has been silent too long (run by the loop)."""
+        decision = self.goal_decision
+        if time.monotonic() - decision.asked_at < NEXT_BEST_ANSWER_SEC:
+            return
+        self.get_logger().warn(
+            f'Next-best goal: no answer from the planner in {NEXT_BEST_ANSWER_SEC:.0f} s; '
+            'sending the goal anyway.')
+        self.finish_goal_decision(decision.current)
+
+    def finish_goal_decision(self, selected):
+        """End the goal decision and send selected."""
+        robot_x, robot_y = self.goal_decision.robot
+        self.goal_decision = None
+        self.dispatch_goal(robot_x, robot_y, selected)
+
+    def can_dispatch_now(self):
+        """Return False if something else took over Oak while the planner was thinking."""
+        return not (
+            self.shutting_down
+            or self.recovery_fault
+            or self.recovery_move is not None
+            or self.maneuver_active
+            or self.goal_active
+        )
 
     def request_path_check(self, x, y):
         """
@@ -3615,6 +3742,10 @@ class FrontierExplorer(Node):
 
         robot_x, robot_y = robot_position
 
+        if self.goal_decision is not None:
+            self.wait_for_path_answer()
+            return
+
         frontiers = self.find_frontiers()
 
         # A goal was reached: once its scan is done and SLAM has had time to
@@ -3696,6 +3827,13 @@ class FrontierExplorer(Node):
             f'size={size}'
         )
 
+        if self.start_goal_decision(robot_x, robot_y, selected):
+            return
+        self.dispatch_goal(robot_x, robot_y, selected)
+
+    def dispatch_goal(self, robot_x, robot_y, selected):
+        """Send the chosen goal to Nav2 (or SocialNav) and note it."""
+        score, x, y, size, frontier = selected
         if self.socialnav_mode == 'active':
             sent = self.start_socialnav_goal(x, y)
         else:
@@ -3880,6 +4018,10 @@ DEAD_FRONTIER_OVERLAP = 0.5
 # Wait after the scan at a goal before judging whether the target frontier
 # shrank: SLAM publishes /map every 1 s (map_update_interval).
 MAP_SETTLE_SEC = 1.5
+
+# next_best_goals: how long to wait for the planner's answer about one goal
+# before sending it anyway.
+NEXT_BEST_ANSWER_SEC = 3.0
 
 # How often watch_ahead looks at the local costmap while driving.
 WATCH_PERIOD_SEC = 0.25
