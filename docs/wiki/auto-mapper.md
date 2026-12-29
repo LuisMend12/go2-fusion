@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: fea6c65c4aad
+verified: 728fd4ea4f10
 ---
 
 # Auto mapper
