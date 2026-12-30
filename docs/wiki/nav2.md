@@ -2,7 +2,7 @@
 title: Nav2
 parent: maps-nav
 code: [src/go2_robot_sdk/config/nav2_params.yaml, src/go2_robot_sdk/launch/navigation.launch.py]
-verified: 002dd378424b
+verified: 7ecc63946bf1
 ---
 
 # Nav2
