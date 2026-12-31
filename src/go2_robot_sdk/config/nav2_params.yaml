@@ -301,10 +301,13 @@ global_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        # Same as local_costmap: at 0.25 m (under half the robot's 0.4 m
-        # width) planned paths ran along walls.
-        cost_scaling_factor: 3.0
-        inflation_radius: 0.55
+        # Experiment (luis/exp/planner-2d-margin): a wider, slower-fading cost
+        # band than local_costmap (3.0 / 0.55) so SmacPlanner2D, which checks
+        # only Oak's 0.2 m inscribed circle, keeps its paths in the middle of
+        # passages. Soft only: cells stay passable, so 0.4-0.6 m gaps still plan.
+        # Only the planner reads this costmap.
+        cost_scaling_factor: 1.5
+        inflation_radius: 0.9
 
 map_server:
   ros__parameters:
@@ -341,7 +344,7 @@ planner_server:
       max_iterations: 1000000                   # maximum total iterations to search for before failing (in case unreachable), set to -1 to disable
       max_on_approach_iterations: 1000          # maximum number of iterations to attempt to reach goal once in tolerance
       max_planning_time: 3.5                    # max time in s for planner to plan, smooth, and upsample
-      cost_travel_multiplier: 2.0               # steer away from high-cost cells (toward the middle of passages)
+      cost_travel_multiplier: 3.0               # steer away from high-cost cells (toward the middle of passages); 2.0 on planner-2d
       use_final_approach_orientation: false     # the goal's heading does not matter to the explorer
       smoother:
         max_iterations: 1000
