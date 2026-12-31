@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: fe57b5fed706
+verified: 0d7913c4f88b
 ---
 
 # Auto mapper
@@ -92,6 +92,7 @@ frontier, change a threshold or send motion.
 | `scan_after_goal` | `true` | Turn a full circle after each goal it reaches |
 | `scan_yaw` | `6.283` (2 pi) | How far to turn per scan, in radians |
 | `scan_time_allowance` | `30.0` | Seconds Nav2 has to finish the turn before giving up |
+| `scan_steps` | `1` | Turn each scan in this many pieces. With more than 1, a piece Nav2 refuses (often next to a wall) sends the rest of the scan the other way round instead of ending it |
 | `vlm_mode` | `off` | `off`; `shadow` (ask the VLM and log its pick, but use the map score); `active` (add the VLM's score) |
 | `vlm_url` | `http://localhost:8000/v1/chat/completions` | The VLM server's OpenAI-style chat address (vLLM or Ollama), usually through an SSH tunnel |
 | `vlm_model` | `Qwen/Qwen2.5-VL-7B-Instruct` | Model name the server knows it by |
@@ -168,7 +169,15 @@ cd docker
 docker compose exec unitree_ros bash -ic 'ros2 run go2_auto_mapper explorer'
 ```
 
-Change a setting at start, for example `ros2 run go2_auto_mapper explorer --ros-args -p min_frontier_size:=10`. Scan on demand: `ros2 service call /frontier_explorer/scan std_srvs/srv/Trigger`.
+Change a setting at start, for example `ros2 run go2_auto_mapper explorer --ros-args -p min_frontier_size:=10`.
+
+The settings that mapped the most in the simulator are in `config/sim_tuned.yaml`: about 48 % of the ITE map in 5 minutes against about 28 % with the defaults. They are off unless you name the file:
+
+```shell
+docker compose exec unitree_ros bash -ic 'ros2 run go2_auto_mapper explorer --ros-args --params-file $(ros2 pkg prefix go2_auto_mapper)/share/go2_auto_mapper/config/sim_tuned.yaml'
+```
+
+They have not been tried on Oak yet, so keep the emergency stop below ready. TODO(Luis): first supervised run on Oak with these settings. Scan on demand: `ros2 service call /frontier_explorer/scan std_srvs/srv/Trigger`.
 
 Ctrl+C stops it and cancels the Nav2 goal. If it runs in the background, stop it with `pkill -f 'go2_auto_mapper/lib/go2_auto_mapper/explorer'`. Emergency stop from another terminal:
 
