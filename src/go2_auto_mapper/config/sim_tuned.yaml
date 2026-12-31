@@ -1,0 +1,29 @@
+# Auto mapper settings that mapped the most in the simulator (December 2026,
+# paired batches of 100 ITE hallway spots, 300 s each): about 48 % of the map
+# against about 28 % with the defaults. Nothing uses this file unless asked:
+#
+#   ros2 run go2_auto_mapper explorer --ros-args \
+#     --params-file $(ros2 pkg prefix go2_auto_mapper)/share/go2_auto_mapper/config/sim_tuned.yaml
+#
+# Not yet tried on Oak. Watch the first runs with the emergency stop ready
+# (docs/wiki/auto-mapper.md). Oak's lidar misses things shorter than about
+# 0.28 m, and a 0.2 m stop distance leaves less room for that than the 0.3 m
+# default.
+frontier_explorer:
+  ros__parameters:
+    # Wait 2 s before giving a goal up for an obstacle ahead, and count only
+    # 0.2 m in front of the nose as blocked: +8.7 and +9.0 points (two seeds).
+    blocked_timeout: 2.0
+    obstacle_stop_distance: 0.2
+    # Give a goal up once Oak has moved less than 0.3 m in 10 s, and don't
+    # turn a full circle after every goal: +3.9. A goal given up with Oak not
+    # moved at all backs up first: +4.3, stuck runs 6 to 0.
+    goal_progress_timeout: 10.0
+    goal_timeout_sec: 180.0
+    scan_after_goal: false
+    # Scan in four quarter turns, so a turn refused next to a wall goes the
+    # other way round instead of ending the scan.
+    scan_steps: 4
+    # Pick the next goal about 7x faster (same goal): +3.3. Needs PR #166;
+    # without it the explorer ignores this line.
+    fast_frontier_choice: true

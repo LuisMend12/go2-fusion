@@ -18,7 +18,7 @@ def explorer_stub():
     node = SimpleNamespace(
         scan_steps=4, scan_yaw=2.0 * math.pi, scan_time_allowance=30.0,
         scan_plan=None, scan_plan_started=None, scan_full_turn=True, scan_pending=True,
-        spin_client=object(), messages=messages, sent=sent, scans_started=0,
+        spin_client=object(), messages=messages, sent=sent,
     )
     logger = SimpleNamespace(
         info=lambda m, **k: messages.append(m), warn=lambda m, **k: messages.append(m))
@@ -28,11 +28,7 @@ def explorer_stub():
         sent.append((name, goal.target_yaw, allowance))
         return True
 
-    def scene_scan_started():
-        node.scans_started += 1
-
     node.start_maneuver = start_maneuver
-    node.scene_scan_started = scene_scan_started
     return node
 
 
@@ -47,7 +43,8 @@ def test_a_scan_goes_out_as_quarter_turns_and_ends_as_one_scan():
     results = [step(node, 4) for _ in range(4)]
     assert [yaw for _, yaw, _ in node.sent] == [QUARTER] * 4
     assert results == [None, None, None, 4]
-    assert node.scans_started == 1          # one scan, four steps
+    started = [m for m in node.messages if m.startswith('Turning in place to scan')]
+    assert len(started) == 1                # one scan, four steps
     assert node.scan_plan is None and node.scan_full_turn
     # Each step gets its share of the scan's time, with room to spare.
     assert all(math.isclose(a, 30.0 / 4 * 1.5) for _, _, a in node.sent)
