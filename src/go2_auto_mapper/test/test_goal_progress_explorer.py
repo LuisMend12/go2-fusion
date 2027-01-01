@@ -54,6 +54,35 @@ def test_a_pinned_escape_goal_also_backs_up():
     assert handled and node.backup_pending
 
 
+def loop_tick_after_pinned_stall():
+    """Run one exploration-loop tick on a stub whose goal just stalled pinned."""
+    calls = []
+    node = SimpleNamespace(
+        recovery_move=None, recovery_fault=False, refresh_after=None,
+        maneuver_active=False, goal_active=True, backup_pending=False,
+        scan_pending=False, escape_pending=False, map=object(),
+    )
+
+    def stall():
+        node.goal_active = False
+        node.backup_pending = True
+        return True
+
+    node.handle_stalled_goal = stall
+    node.start_backup = lambda: calls.append('backup')
+    node.get_robot_position = lambda: calls.append('new goal') or (0.0, 0.0)
+    node.find_frontiers = lambda: calls.append('frontiers') or []
+    FrontierExplorer._exploration_loop_impl(node)
+    FrontierExplorer._exploration_loop_impl(node)
+    return calls
+
+
+def test_a_pinned_stall_backs_up_before_any_new_goal():
+    # The tick that gives up the goal must not pick the next one, or the
+    # queued back-up never runs (it did not, in a Dec 31 simulator batch).
+    assert loop_tick_after_pinned_stall()[:1] == ['backup']
+
+
 def test_a_goal_still_moving_is_left_alone():
     handled, node = stalled_goal(None)
     assert not handled

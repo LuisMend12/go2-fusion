@@ -2593,7 +2593,10 @@ class FrontierExplorer(Node):
             )
             return
 
-        self.handle_stalled_goal()
+        if self.handle_stalled_goal():
+            # Stop this tick: the next one runs whatever the failure queued
+            # (back-up, escape, scan) before picking a frontier.
+            return
 
         # Don't issue multiple goals simultaneously.
         if self.goal_active:
