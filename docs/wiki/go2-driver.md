@@ -2,7 +2,7 @@
 title: Go2 driver
 parent: driver
 code: [src/go2_robot_sdk/**]
-verified: c41860ecdc70
+verified: 65960edd31c3
 ---
 
 # Go2 driver
