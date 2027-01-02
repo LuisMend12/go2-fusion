@@ -167,6 +167,10 @@ class FrontierExplorer(Node):
         # 0.3 m in that many seconds (goal_progress.py). 0 is off.
         self.declare_parameter('goal_timeout_sec', 60.0)
         self.declare_parameter('goal_progress_timeout', 0.0)
+        # With this above 0, a net turn of at least this many radians in that
+        # window also counts as progress (Nav2 turning Oak to face its path).
+        # 0 is off.
+        self.declare_parameter('goal_progress_turn_rad', 0.0)
 
         # Getting unstuck: after stuck_failure_count failed goals in a row
         # (or an obstacle-ahead abort, or no usable goal), drive to the
@@ -378,7 +382,8 @@ class FrontierExplorer(Node):
         self.goal_timeout_sec = float(self.get_parameter('goal_timeout_sec').value)
         # Optionally give up sooner on a goal Oak has stopped making progress on.
         self.goal_progress = GoalProgress(
-            self.get_parameter('goal_progress_timeout').value)
+            self.get_parameter('goal_progress_timeout').value,
+            min_turn_rad=self.get_parameter('goal_progress_turn_rad').value)
 
         # Nav2's behavior server turns or backs the robot up, checking the
         # local costmap for collisions. One maneuver runs at a time.
@@ -2556,9 +2561,14 @@ class FrontierExplorer(Node):
         """Note where Oak is; return meters moved if it stalled, else None."""
         if not self.goal_progress.enabled:
             return None
-        position = self.get_robot_position()
-        if position is not None:
-            self.goal_progress.add(now, position)
+        # Heading too when a turn toward the goal can count
+        # (goal_progress_turn_rad); with that off, exactly as before.
+        if self.goal_progress.min_turn_rad > 0.0:
+            pose = self.get_robot_pose(self.map_frame)
+        else:
+            pose = self.get_robot_position()
+        if pose is not None:
+            self.goal_progress.add(now, pose)
         return self.goal_progress.stalled_move(now)
 
     def _exploration_loop_impl(self):

@@ -83,6 +83,31 @@ def test_a_pinned_stall_backs_up_before_any_new_goal():
     assert loop_tick_after_pinned_stall()[:1] == ['backup']
 
 
+def progress_sample(min_turn_rad):
+    """Return what the explorer hands the progress check on one tick."""
+    seen = []
+    node = SimpleNamespace(
+        map_frame='map',
+        goal_progress=SimpleNamespace(
+            enabled=True, min_turn_rad=min_turn_rad,
+            add=lambda now, pose: seen.append(pose),
+            stalled_move=lambda now: None),
+    )
+    node.get_robot_pose = lambda frame: (1.0, 2.0, 0.5) if frame == 'map' else None
+    node.get_robot_position = lambda: (1.0, 2.0)
+    FrontierExplorer._goal_progress_stalled(node, 12.0)
+    return seen
+
+
+def test_the_progress_check_is_given_oaks_heading_when_turns_count():
+    # Turning toward the goal can only count as progress if the check sees it.
+    assert progress_sample(0.5) == [(1.0, 2.0, 0.5)]
+
+
+def test_the_progress_check_reads_position_as_before_when_turns_do_not_count():
+    assert progress_sample(0.0) == [(1.0, 2.0)]
+
+
 def test_a_goal_still_moving_is_left_alone():
     handled, node = stalled_goal(None)
     assert not handled
