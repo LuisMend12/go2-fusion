@@ -11,6 +11,13 @@ Net movement, not path length: jiggling in place or turning on the spot is no
 progress, while a path that bends around a wall still is. Nothing here needs
 ROS.
 
+With min_turn_rad above 0 (goal_progress_turn_rad), a net turn of at least that
+much over the window also counts as progress: Nav2 often turns Oak in place to
+face its path first. With Nav2's minimum speeds raised so those turns move the
+simulated Oak, 71 % of goals given up as pinned had turned 0.5 rad or more in
+their last 10 s (batch 0101_2128_minspeed). Net turn again: wiggling left and
+right, or spinning a full circle, is no progress.
+
 A goal given up with Oak not having moved at all (under PINNED_M) means Nav2's
 controller cannot move it from where it stands. In the simulator 707 of 1034
 stalls were like that, and in the 20 runs that ended stuck this way such goals
@@ -34,10 +41,13 @@ def is_pinned(moved_m):
 class GoalProgress:
     """Where Oak was over the last window of its current goal."""
 
-    def __init__(self, window_sec, min_move_m=GOAL_PROGRESS_MIN_M):
+    def __init__(self, window_sec, min_move_m=GOAL_PROGRESS_MIN_M,
+                 min_turn_rad=0.0):
         self.window_sec = max(0.0, float(window_sec))
         self.min_move_m = float(min_move_m)
-        self.samples = []  # (time, x, y), oldest first
+        # 0 is off: turning never counts as progress.
+        self.min_turn_rad = max(0.0, float(min_turn_rad))
+        self.samples = []  # (time, x, y, yaw or None), oldest first
 
     @property
     def enabled(self):
@@ -49,8 +59,9 @@ class GoalProgress:
         self.samples = []
 
     def add(self, now, position):
-        """Note Oak's (x, y) at time now, in seconds."""
-        self.samples.append((now, position[0], position[1]))
+        """Note Oak's (x, y) or (x, y, yaw) at time now, in seconds."""
+        yaw = position[2] if len(position) > 2 else None
+        self.samples.append((now, position[0], position[1], yaw))
         # Keep one sample at or before the window's start, to measure from.
         start = now - self.window_sec
         while len(self.samples) > 1 and self.samples[1][0] <= start:
@@ -65,9 +76,19 @@ class GoalProgress:
         """
         if not self.enabled or len(self.samples) < 2:
             return None
-        t0, x0, y0 = self.samples[0]
+        t0, x0, y0, yaw0 = self.samples[0]
         if now - t0 < self.window_sec:
             return None
-        _, x1, y1 = self.samples[-1]
+        _, x1, y1, yaw1 = self.samples[-1]
+        if self._turned_enough(yaw0, yaw1):
+            return None
         moved = math.hypot(x1 - x0, y1 - y0)
         return moved if moved < self.min_move_m else None
+
+    def _turned_enough(self, yaw0, yaw1):
+        """Tell whether a net turn from yaw0 to yaw1 counts as progress."""
+        if self.min_turn_rad <= 0.0 or yaw0 is None or yaw1 is None:
+            return False
+        # The short way round: +3.1 to -3.1 rad is a 0.08 rad turn.
+        turn = math.atan2(math.sin(yaw1 - yaw0), math.cos(yaw1 - yaw0))
+        return abs(turn) >= self.min_turn_rad

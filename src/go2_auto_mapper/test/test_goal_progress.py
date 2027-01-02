@@ -55,6 +55,47 @@ def test_reset_forgets_the_last_goal():
     assert progress.stalled_move(12.0) is None
 
 
+def turned(yaws, min_turn_rad):
+    """Return a GoalProgress fed a robot standing still at (1, 1) with these yaws, 2 s apart."""
+    progress = GoalProgress(WINDOW_SEC, MIN_MOVE_M, min_turn_rad)
+    for i, yaw in enumerate(yaws):
+        progress.add(2.0 * i, (1.0, 1.0, yaw))
+    return progress
+
+
+def test_turning_in_place_is_no_progress_by_default():
+    progress = turned([0.2 * i for i in range(6)], min_turn_rad=0.0)
+    assert progress.stalled_move(10.0) == 0.0
+
+
+def test_turning_toward_the_goal_counts_as_progress_when_asked():
+    progress = turned([0.2 * i for i in range(6)], min_turn_rad=0.5)
+    assert progress.stalled_move(10.0) is None
+
+
+def test_a_small_turn_is_still_stalled():
+    progress = turned([0.05 * i for i in range(6)], min_turn_rad=0.5)
+    assert progress.stalled_move(10.0) == 0.0
+
+
+def test_wiggling_back_and_forth_is_still_stalled():
+    progress = turned([0.0, 0.6, 0.0, 0.6, 0.0, 0.1], min_turn_rad=0.5)
+    assert progress.stalled_move(10.0) == 0.0
+
+
+def test_a_turn_across_the_back_is_measured_the_short_way():
+    # From just under +pi to just over -pi is a 0.2 rad turn, not 6.1 rad.
+    progress = turned([3.04, 3.08, 3.12, -3.12, -3.10, -3.08], min_turn_rad=0.5)
+    assert progress.stalled_move(10.0) == 0.0
+
+
+def test_a_position_without_heading_never_counts_as_turning():
+    progress = GoalProgress(WINDOW_SEC, MIN_MOVE_M, 0.5)
+    for t in range(0, 12, 2):
+        progress.add(float(t), (1.0, 1.0))
+    assert progress.stalled_move(10.0) == 0.0
+
+
 def test_pinned_means_oak_never_got_going():
     assert is_pinned(0.0)
     assert is_pinned(0.04)
