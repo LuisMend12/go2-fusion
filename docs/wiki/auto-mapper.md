@@ -87,6 +87,7 @@ frontier, change a threshold or send motion.
 | `backup_distance` | `0.3` | How far (meters) the unstuck move goes, clamped to 0.05-0.5 m |
 | `goal_timeout_sec` | `60.0` | Seconds before a goal Nav2 has not finished is given up |
 | `goal_progress_timeout` | `0.0` (off) | Give a goal up sooner once Oak has moved less than 0.3 m (start to end, so turning on the spot does not count) in this many seconds. If Oak has not moved at all (under 5 cm), it backs up before the next goal, because in the simulator most such stalls were Nav2's controller unable to start from that spot. Simulator, 100 ITE spots: 10 s with `scan_after_goal:=false` mapped +3.9 points; the back-up added +4.3 more and ended every stuck run (6 to 0) |
+| `goal_progress_turn_rad` | `0.0` (off) | With `goal_progress_timeout` on, also count a turn of at least this many radians (start to end of the same window, so wiggling left and right does not count) as progress. Nav2 often turns Oak in place to face its path first; with Nav2's minimum speeds raised, 71 % of goals given up as pinned in the simulator had turned 0.5 rad or more. TODO(Luis): simulator result. |
 | `open_space_clearance` | `0.8` | Room (meters) on every side that counts as open space when stuck |
 | `stuck_failure_count` | `3` | Failed goals in a row that count as stuck |
 | `scan_on_start` | `true` | Turn a full circle before exploring |
