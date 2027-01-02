@@ -1,20 +1,23 @@
-# Auto mapper settings that mapped the most in the simulator (December 2026,
-# paired batches of 100 ITE hallway spots, 300 s each): about 48 % of the map
-# against about 28 % with the defaults. Nothing uses this file unless asked:
+# Auto mapper settings that mapped the most in the simulator (paired batches of
+# 100 ITE hallway spots, 300 s each). On Max's code with this branch, about
+# 60 % of the map, against 41-44 % with the defaults and 28 % on master before
+# the 0.2 m/s recovery speed fix (Jan 1-2, 2027). Nothing uses this file unless asked:
 #
 #   ros2 run go2_auto_mapper explorer --ros-args \
 #     --params-file $(ros2 pkg prefix go2_auto_mapper)/share/go2_auto_mapper/config/sim_tuned.yaml
 #
 # Not yet tried on Oak. Watch the first runs with the emergency stop ready
-# (docs/wiki/auto-mapper.md). Oak's lidar misses things shorter than about
-# 0.28 m, and a 0.2 m stop distance leaves less room for that than the 0.3 m
-# default.
+# (docs/wiki/auto-mapper.md).
 frontier_explorer:
   ros__parameters:
-    # Wait 2 s before giving a goal up for an obstacle ahead, and count only
-    # 0.2 m in front of the nose as blocked: +8.7 and +9.0 points (two seeds).
+    # Wait 2 s before giving a goal up for an obstacle ahead: +8.7 and +9.0
+    # points (two seeds, tried together with a 0.2 m stop distance).
     blocked_timeout: 2.0
-    obstacle_stop_distance: 0.2
+    # Stop for obstacles 0.3 m ahead (the default). On Max's code with these
+    # settings, 0.3 m scored the same as 0.2 m (+0.8, 95% range -3.0 to +4.7),
+    # and it leaves more room for the low things Oak's lidar misses (below
+    # about 0.28 m).
+    obstacle_stop_distance: 0.3
     # Give a goal up once Oak has moved less than 0.3 m in 10 s, and don't
     # turn a full circle after every goal: +3.9. A goal given up with Oak not
     # moved at all backs up first: +4.3, stuck runs 6 to 0.

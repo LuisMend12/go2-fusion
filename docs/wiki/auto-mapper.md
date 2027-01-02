@@ -2,7 +2,7 @@
 title: Auto mapper
 parent: maps-nav
 code: [src/go2_auto_mapper/**]
-verified: 444bf62cd6b5
+verified: 7d90e2d29d83
 ---
 
 # Auto mapper
@@ -171,7 +171,7 @@ docker compose exec unitree_ros bash -ic 'ros2 run go2_auto_mapper explorer'
 
 Change a setting at start, for example `ros2 run go2_auto_mapper explorer --ros-args -p min_frontier_size:=10`.
 
-The settings that mapped the most in the simulator are in `config/sim_tuned.yaml`: about 48 % of the ITE map in 5 minutes against about 28 % with the defaults. They are off unless you name the file:
+The settings that mapped the most in the simulator are in `config/sim_tuned.yaml`: about 60 % of the ITE map in 5 minutes against 41-44 % with the defaults (both with the 0.2 m/s recovery speed). They keep the default 0.3 m stop distance: 0.2 m scored the same (+0.8 for 0.3 m, 95% range -3.0 to +4.7) and leaves less room for low things the lidar misses. They are off unless you name the file:
 
 ```shell
 docker compose exec unitree_ros bash -ic 'ros2 run go2_auto_mapper explorer --ros-args --params-file $(ros2 pkg prefix go2_auto_mapper)/share/go2_auto_mapper/config/sim_tuned.yaml'
